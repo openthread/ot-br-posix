@@ -50,6 +50,12 @@ TaskRunner::TaskRunner(void)
     // We do not handle failures when creating a pipe, simply die.
     VerifyOrDie(pipe(mEventFd) != -1, strerror(errno));
 
+    for (int fd : mEventFd)
+    {
+        // `otPlatReset()` re-executes the process without destructing this object.
+        VerifyOrDie(fcntl(fd, F_SETFD, FD_CLOEXEC) != -1, strerror(errno));
+    }
+
     flags = fcntl(mEventFd[kRead], F_GETFL, 0);
     VerifyOrDie(fcntl(mEventFd[kRead], F_SETFL, flags | O_NONBLOCK) != -1, strerror(errno));
     flags = fcntl(mEventFd[kWrite], F_GETFL, 0);

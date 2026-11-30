@@ -31,10 +31,35 @@
 #include <thread>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/select.h>
 #include <unistd.h>
 
 #include "common/task_runner.hpp"
+
+namespace {
+
+// Counts the open descriptors, or only those that a re-executed process would inherit.
+int CountDescriptors(bool aInheritedOnly)
+{
+    int count = 0;
+
+    // The task runner is polled with `select()`, so its descriptors are below `FD_SETSIZE`.
+    for (int fd = 0; fd < FD_SETSIZE; fd++)
+    {
+        int flags = fcntl(fd, F_GETFD, 0);
+
+        if (flags != -1 && !(aInheritedOnly && (flags & FD_CLOEXEC)))
+        {
+            count++;
+        }
+    }
+
+    return count;
+}
+
+} // namespace
 
 TEST(TaskRunner, TestSingleThread)
 {
@@ -347,4 +372,16 @@ TEST(TaskRunner, TestAllAPIs)
     }
 
     EXPECT_EQ(30, counter.load());
+}
+
+TEST(TaskRunner, TestDescriptorsAreNotInherited)
+{
+    int openBefore      = CountDescriptors(/* aInheritedOnly */ false);
+    int inheritedBefore = CountDescriptors(/* aInheritedOnly */ true);
+
+    otbr::TaskRunner taskRunner;
+
+    // `otPlatReset()` re-executes the process without destructing its task runners.
+    EXPECT_GT(CountDescriptors(/* aInheritedOnly */ false), openBefore);
+    EXPECT_EQ(CountDescriptors(/* aInheritedOnly */ true), inheritedBefore);
 }
