@@ -42,6 +42,7 @@ Include necessary headers for OpenThread functions, REST utilities, and JSON pro
 
 #include <bitset>
 #include <unordered_map>
+#include <vector>
 
 #include <openthread/border_agent.h>
 #include <openthread/border_router.h>
@@ -101,15 +102,30 @@ public:
                                     Seconds             aTimeout);
 
     /**
+     *  Starts a diagnostics request with an explicit deadline, results are added to diagnostic collection.
+     *
+     * @param[in] aDestination Destination address of the diagnostics request.
+     * @param[in] aTlvList     List of TLVs to be requested.
+     * @param[in] aTlvCount    Number of TLVs in the list.
+     * @param[in] aDeadline    Steady-clock deadline for completing or timing out the request.
+     */
+    otError StartDiagnosticsRequest(const otIp6Address      &aDestination,
+                                    const uint8_t           *aTlvList,
+                                    size_t                   aTlvCount,
+                                    steady_clock::time_point aDeadline);
+
+    /**
      * Get the status of the ongoing diagnostics request.
      *
-     * @param[in] aAddressString Destination address of the diagnostics request.
-     * @param[in] aType          Type of the address.
-     * @param[out] aResultsUuid Uuid of the results of the diagnostics request, only valid if the request is done.
+     * @param[in]  aAddressString  Destination address of the diagnostics request.
+     * @param[in]  aType           Type of the address.
+     * @param[out] aResultsUuids   UUIDs of the diagnostic items produced, valid when returning OT_ERROR_NONE.
      *
-     * @retval OTBR_ERROR_NONE            Request is done and completed successfully.
+     * @retval OT_ERROR_NONE            Request is done and completed successfully.
      */
-    otError GetDiagnosticsStatus(const char *aAddressString, AddressType aType, std::string &aResultsUuid);
+    otError GetDiagnosticsStatus(const char               *aAddressString,
+                                 AddressType               aType,
+                                 std::vector<std::string> &aResultsUuids);
 
     /**
      * Get the status of the ongoing discovery request.
@@ -122,6 +138,13 @@ public:
     /**
      */
     void StopDiagnosticsRequest(void);
+
+    /**
+     * Updates the mainloop timeout so active diagnostic requests wake up promptly at their deadline.
+     *
+     * @param[in,out] aMainloop  The mainloop context.
+     */
+    void Update(MainloopContext &aMainloop);
 
     /**
      * @brief Continue a ongoing request assuring retries and completeness of responses.
@@ -211,6 +234,7 @@ private:
     otIp6Address mIp6address;   // destination of a request
 
     bool mIsDiscoveryRequest; // If true we are processing a discovery request
+    bool mIsMulticastRequest; // If true we are processing a multicast diagnostic query
 
     uint8_t  mDiagReqTlvs[DiagnosticTypes::kMaxTotalCount];
     uint32_t mDiagReqTlvsCount;
@@ -242,7 +266,7 @@ private:
     RequestState mDiagQueryRequestState; // state of the DiagQuery
     uint16_t     mDiagQueryRequestRloc;  // destination of the DiagQuery
 
-    std::string mResultUuid;
+    std::vector<std::string> mResultUuids;
 
     /**
      * @brief Reset router entries in mDiagSet buffer.

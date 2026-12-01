@@ -77,6 +77,14 @@ public:
     virtual void Stop(void) override;
 
     /**
+     * Called when the action exceeds its timeout.
+     *
+     * For active multicast diagnostic requests, completes the action with all
+     * responses collected so far; otherwise stops the action.
+     */
+    virtual void OnTimeout(void) override;
+
+    /**
      * Get the json object for the action.
      *
      * @returns The json object.
@@ -93,6 +101,7 @@ public:
 private:
     const char *mDestination; ///< Pointer to string in mJson
     AddressType mDestinationType;
+    bool        mIsMulticast;
 
     uint8_t  mTypeList[DiagnosticTypes::kMaxTotalCount];
     uint32_t mTypeCount;

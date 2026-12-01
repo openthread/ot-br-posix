@@ -71,6 +71,11 @@ BasicActions::~BasicActions()
         cJSON_Delete(mJson);
         mJson = nullptr;
     }
+    if (mRelationships != nullptr)
+    {
+        cJSON_Delete(mRelationships);
+        mRelationships = nullptr;
+    }
 }
 
 std::string BasicActions::ToJsonString(std::set<std::string> aKeys)
@@ -117,7 +122,7 @@ Seconds BasicActions::ReadTimeoutOrDefault(const cJSON &aJson, Seconds aDefault)
     return aDefault;
 }
 
-const char *BasicActions::ReadDestination(const cJSON &aJson, AddressType &aType)
+const char *BasicActions::ReadDestination(const cJSON &aJson, AddressType &aType, bool aAllowMulticast)
 {
     const char *str      = nullptr;
     AddressType destType = kAddressTypeExt;
@@ -205,7 +210,8 @@ const char *BasicActions::ReadDestination(const cJSON &aJson, AddressType &aType
     {
         otIp6Address ip6Addr;
 
-        VerifyOrExit(ParseUnicastIp6Address(address->valuestring, ip6Addr) == OT_ERROR_NONE);
+        VerifyOrExit(ParseIp6Address(address->valuestring, ip6Addr, aAllowMulticast) == OT_ERROR_NONE);
+        VerifyOrExit(!IsMulticast(ip6Addr) || IsTmfMulticast(ip6Addr));
     }
 
     aType = destType;
@@ -248,6 +254,41 @@ void BasicActions::SetResult(const std::string &aType, const std::string &aUuid)
 
     cJSON_AddStringToObject(data, "type", aType.c_str());
     cJSON_AddStringToObject(data, "id", aUuid.c_str());
+
+    cJSON_AddItemToObject(result, "data", data);
+
+    if (mRelationships != nullptr)
+    {
+        cJSON_Delete(mRelationships);
+    }
+    mRelationships = cJSON_CreateObject();
+    cJSON_AddItemToObject(mRelationships, "result", result);
+}
+
+void BasicActions::SetResults(const std::string &aType, const std::vector<std::string> &aUuids)
+{
+    /* Example:
+    "relationships": {
+        "result": {
+          "data": [
+            {
+              "type": "diagnostics",
+              "id": "0a97ef16-1997-43dd-91c4-7fbcb1ec6713"
+            }
+          ]
+        }
+    */
+    cJSON *result = cJSON_CreateObject();
+    cJSON *data   = cJSON_CreateArray();
+
+    for (const auto &uuid : aUuids)
+    {
+        cJSON *entry = cJSON_CreateObject();
+
+        cJSON_AddStringToObject(entry, "type", aType.c_str());
+        cJSON_AddStringToObject(entry, "id", uuid.c_str());
+        cJSON_AddItemToArray(data, entry);
+    }
 
     cJSON_AddItemToObject(result, "data", data);
 

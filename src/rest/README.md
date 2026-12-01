@@ -124,7 +124,7 @@ Supported action requests to `/api/actions` are:
 - `extended`: 16-hex-character `deviceId` looked up in `/api/devices` (default when `destinationType` is omitted and `destination` is 16 hex characters).
 - `mleid`: 16-hex-character ML-EID IID (requires explicit `destinationType: "mleid"`).
 - `rloc`: 6-character RLOC16 string (`0xXXXX` or `00XXXX`, default when `destinationType` is omitted and `destination` is 6 characters).
-- `ipv6`: Unicast TMF-reachable IPv6 address literal (Mesh-Local ML-EID or RLOC excluding ALOCs, or Link-Local `fe80::/64`; auto-detected when `destinationType` is omitted and `destination` contains `:`). Multicast IPv6 destinations are not yet supported.
+- `ipv6`: TMF-reachable IPv6 address literal (auto-detected when `destinationType` is omitted and `destination` contains `:`). All three destination-taking tasks accept unicast Mesh-Local ML-EID/RLOC (excluding ALOCs) and unicast Link-Local (`fe80::/64`) addresses. `getNetworkDiagnosticTask` and `resetNetworkDiagCounterTask` also accept Link-Local and Realm-Local multicast addresses (such as `ff02::1`, `ff02::2`, `ff03::1`, `ff03::2`, and prefix-based `ff32::`/`ff33::`), while `getEnergyScanTask` remains unicast-only. For multicast `getNetworkDiagnosticTask`, synthesized MeshDiag query TLVs (`children`, `childIpv6Addresses`, `routerNeighbors`) are rejected during validation; responses are collected until `timeout` expires, and the completed task reports a JSON:API to-many `relationships.result.data` array (empty `[]` if no device responds).
 
 A `DELETE` request on `api/actions` cancels an ongoing action and deletes all collection items.
 

@@ -72,18 +72,44 @@ otError str_to_m8(uint8_t *m8, const char *str, uint8_t size);
 otError str_to_rloc16(uint16_t &aRloc16, const char *aStr);
 
 /**
- * Parses an IPv6 address literal and verifies it is a valid unicast IPv6 address.
+ * Parses an IPv6 address literal and verifies it is a valid destination IPv6 address.
  *
- * Rejects malformed literals, multicast (`ff00::/8`), unspecified (`::`), loopback (`::1`),
- * IPv4-mapped (`::ffff:0:0/96`), and Subnet-Router Anycast (all-zero IID) addresses.
+ * Rejects malformed literals, unspecified (`::`), loopback (`::1`), IPv4-mapped (`::ffff:0:0/96`),
+ * and Subnet-Router Anycast (all-zero IID) addresses. Multicast (`ff00::/8`) addresses are rejected
+ * unless @p aAllowMulticast is true.
  *
- * @param[in]  aStr      Null-terminated IPv6 address string.
- * @param[out] aAddress  Reference to store the parsed IPv6 address on success.
+ * @param[in]  aStr             Null-terminated IPv6 address string.
+ * @param[out] aAddress         Reference to store the parsed IPv6 address on success.
+ * @param[in]  aAllowMulticast  Whether multicast IPv6 literals are permitted.
  *
- * @retval OT_ERROR_NONE   Successfully parsed a valid unicast IPv6 address.
- * @retval OT_ERROR_PARSE  Input string is null, malformed, or not a valid unicast IPv6 address.
+ * @retval OT_ERROR_NONE   Successfully parsed a valid destination IPv6 address.
+ * @retval OT_ERROR_PARSE  Input string is null, malformed, or not a permitted IPv6 address.
  */
-otError ParseUnicastIp6Address(const char *aStr, otIp6Address &aAddress);
+otError ParseIp6Address(const char *aStr, otIp6Address &aAddress, bool aAllowMulticast = false);
+
+/**
+ * Checks whether an IPv6 address is a multicast address (`ff00::/8`).
+ *
+ * @param[in] aAddress  The IPv6 address to check.
+ *
+ * @retval true   If @p aAddress is a multicast address.
+ * @retval false  Otherwise.
+ */
+bool IsMulticast(const otIp6Address &aAddress);
+
+/**
+ * Checks whether an IPv6 address is a valid TMF-reachable multicast address.
+ *
+ * Accepts Link-Local (`scope == 2`) and Realm-Local (`scope == 3`) multicast addresses with
+ * well-known (`0x0`), transient (`0x1`), or RFC 3306 unicast-prefix-based (`0x3`, reserved
+ * octet zero and prefix length <= 64) flags and a non-zero group ID.
+ *
+ * @param[in] aAddress  The IPv6 address to check.
+ *
+ * @retval true   If @p aAddress is a valid TMF-reachable multicast address.
+ * @retval false  Otherwise.
+ */
+bool IsTmfMulticast(const otIp6Address &aAddress);
 
 /**
  * Checks whether an IPv6 address is a Link-Local unicast address (`fe80::/64`).
