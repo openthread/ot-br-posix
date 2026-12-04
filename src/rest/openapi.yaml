@@ -347,7 +347,8 @@ paths:
                 summary: Get Thread Network Diagnostic
                 description: |
                   The `destination` may be a Device item ID (`deviceId`), an RLOC16 (`0xXXXX` or `00XXXX`), an ML-EID IID (with `destinationType: "mleid"`),
-                  or a unicast TMF-reachable IPv6 address (Mesh-Local ML-EID/RLOC excluding ALOCs, or Link-Local `fe80::/64`; multicast is not yet supported).
+                  or a TMF-reachable IPv6 address (unicast Mesh-Local ML-EID/RLOC excluding ALOCs, unicast Link-Local `fe80::/64`, or Link-Local/Realm-Local multicast such as `ff02::1`, `ff02::2`, `ff03::1`, `ff03::2`, or prefix-based `ff32::`/`ff33::`).
+                  Multicast destinations reject MeshDiag query TLVs (`children`, `childIpv6Addresses`, `routerNeighbors`), collect responses until `timeout` expires, and complete with a JSON:API to-many `relationships.result.data` array (empty `[]` if no device responds).
                   *TODO*: It defaults to the TBR as destination.
 
                   *TODO*: If `types` is omitted or empty, the following default values are included:
@@ -360,14 +361,17 @@ paths:
 
                   ### Background Logic
                   - when the task is enqueued, missing `destination`, `types`, and `timeout` attributes are added using the default values defined in the schema
-                  - when the task status becomes `active`, the TBR sends a *Get Diagnostics Request* (`DIAG_GET.req`, Section 10.11.2.1) to the destination
+                  - when the task status becomes `active`:
+                    - for unicast destinations, the TBR sends a *Get Diagnostics Request* (`DIAG_GET.req`, Section 10.11.2.1) to the destination
+                    - for multicast destinations, the TBR sends a *Get Diagnostics Query* (`DIAG_GET.qry`, Section 10.11.2.3) to the multicast destination
                     - deviceId and ML-EID IID destinations are internally converted to IP addresses using the Mesh-Local prefix
                     - the *Type List TLV* contains the TLVs given in the request
-                  - when a *Get Diagnostics Response* (`DIAG_GET.rsp`, Section 10.11.2.2) is received, the task completes successfully by:
+                  - for unicast destinations, when a *Get Diagnostics Response* (`DIAG_GET.rsp`, Section 10.11.2.2) is received, the task completes successfully by:
                     - parsing the TLV to a JSON-based `networkDiagnostic` item (*TODO*: unkonwn TLVs are converted to a member with the TLV number as key and a hex-string as value)
-                    - making that item available in the *Diagnostics* collection (`/api/diagnostics`) and adding a `relationShips` attribute to the task item referencing the diagnostic item.
+                    - making that item available in the *Diagnostics* collection (`/api/diagnostics`) and adding a to-one `relationships.result.data` object referencing the diagnostic item.
                     - setting the task status to `completed`
-                  - when the *Get Diagnostics Request* (`DIAG_GET.req`) times out, the task status is set to `stopped`
+                  - for multicast destinations, the TBR collects *Get Diagnostics Answer* (`DIAG_GET.ans`, Section 10.11.2.4) responses until `timeout` expires, adds one `networkDiagnostic` item per responding device to `/api/diagnostics`, sets a to-many `relationships.result.data` array (empty `[]` if no device responds), and sets the task status to `completed`
+                  - when a unicast *Get Diagnostics Request* (`DIAG_GET.req`) times out, the task status is set to `stopped`
                   - when an error is received, the task status is set to `failed`
                 value:
                   data:
@@ -420,8 +424,8 @@ paths:
                 summary: Reset Thread Diagnostic Counters
                 description: |
                   The `destination` may be a Device item ID (`deviceId`), an RLOC16 (`0xXXXX` or `00XXXX`), an ML-EID IID (with `destinationType: "mleid"`),
-                  or a unicast TMF-reachable IPv6 address (Mesh-Local ML-EID/RLOC excluding ALOCs, or Link-Local `fe80::/64`; multicast is not yet supported).
-                  *TODO*: It defaults to the TBR as destination.
+                  or a TMF-reachable IPv6 address (unicast Mesh-Local ML-EID/RLOC excluding ALOCs, unicast Link-Local `fe80::/64`, or Link-Local/Realm-Local multicast such as `ff02::1`, `ff02::2`, `ff03::1`, `ff03::2`, or prefix-based `ff32::`/`ff33::`).
+                  When omitted, it defaults to the Realm-Local All Thread Nodes multicast address.
 
                   *TODO*: If `types` is omitted or empty, the following default values are included:
                   - `macCounters`
@@ -451,7 +455,7 @@ paths:
                 summary: Get Thread Energy Scan
                 description: |
                   The `destination` may be a Device item ID (`deviceId`), an RLOC16 (`0xXXXX` or `00XXXX`), an ML-EID IID (with `destinationType: "mleid"`),
-                  or a unicast TMF-reachable IPv6 address (Mesh-Local ML-EID/RLOC excluding ALOCs, or Link-Local `fe80::/64`; multicast is not yet supported).
+                  or a unicast TMF-reachable IPv6 address (Mesh-Local ML-EID/RLOC excluding ALOCs, or Link-Local `fe80::/64`; multicast is not supported).
                   *TODO*: It defaults to the TBR as destination.
 
                   *TODO*: If `channelMask` is omitted, it defaults to all channels.
@@ -1875,8 +1879,11 @@ components:
 
     Actions_destination:
       description: |
-        Accepts a `deviceId` (equal to `extAddress`), `rloc16`, `mlEidIid`, or unicast TMF-reachable IPv6 address
-        (Mesh-Local ML-EID/RLOC excluding ALOCs, or Link-Local `fe80::/64`; multicast is not yet supported).
+        Accepts a `deviceId` (equal to `extAddress`), `rloc16`, `mlEidIid`, or TMF-reachable IPv6 address
+        (unicast Mesh-Local ML-EID/RLOC excluding ALOCs, unicast Link-Local `fe80::/64`, or Link-Local/Realm-Local
+        multicast such as `ff02::1`, `ff02::2`, `ff03::1`, `ff03::2`, or prefix-based `ff32::`/`ff33::`).
+        Multicast IPv6 destinations are supported for `getNetworkDiagnosticTask` and `resetNetworkDiagCounterTask`
+        only; `getEnergyScanTask` accepts unicast destinations only.
         The TBR expands `deviceId`, `mlEidIid`, and `rloc16` destinations to a Mesh-Local IPv6 address.
         `deviceId` must be a member of the *Devices* collection where it is looked up to find the ML-EID IID.
         An ML-EID IID requires `destinationType: "mleid"`; IPv6 addresses may specify `destinationType: "ipv6"`
@@ -1894,7 +1901,7 @@ components:
         - `extended`: 16-hex-character MAC Extended Address (`deviceId`), looked up in the *Devices* collection.
         - `mleid`: 16-hex-character ML-EID Interface Identifier (must be explicitly specified because it shares length with `extended`).
         - `rloc`: 6-character RLOC16 hex string (`0xXXXX` or `00XXXX`).
-        - `ipv6`: Unicast TMF-reachable IPv6 address (Mesh-Local ML-EID/RLOC excluding ALOCs, or Link-Local `fe80::/64`; multicast is not yet supported).
+        - `ipv6`: TMF-reachable IPv6 address (unicast Mesh-Local ML-EID/RLOC excluding ALOCs, unicast Link-Local `fe80::/64`, or Link-Local/Realm-Local multicast for `getNetworkDiagnosticTask` and `resetNetworkDiagCounterTask`).
         When omitted, destinations containing `:` are interpreted as `ipv6`, 16-character strings as `extended`, and 6-character strings as `rloc`.
       enum:
         - extended
@@ -2275,7 +2282,7 @@ components:
       pattern: ^(0x)?[0-9a-fA-F]{16}$
 
     Ipv6Addr:
-      description: Unicast TMF-reachable IPv6 address (Mesh-Local ML-EID/RLOC excluding ALOCs, or Link-Local `fe80::/64`; multicast is not yet supported).
+      description: TMF-reachable IPv6 address (unicast Mesh-Local ML-EID/RLOC excluding ALOCs, unicast Link-Local `fe80::/64`, or Link-Local/Realm-Local multicast where supported).
       type: string
       format: ipv6
       example: "fdde:ad00:beef:0:1122:3344:5566:7788"

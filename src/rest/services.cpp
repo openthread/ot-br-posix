@@ -86,8 +86,10 @@ void Services::Init(otInstance *aInstance)
 
 void Services::Update(MainloopContext &aMainloop)
 {
-    OT_UNUSED_VARIABLE(aMainloop);
-    return; // No update needed for Services
+    if (mServices != nullptr)
+    {
+        mServices->mNetworkDiagHandler.Update(aMainloop);
+    }
 }
 
 void Services::Process(const MainloopContext &aMainloop)
@@ -98,7 +100,10 @@ void Services::Process(const MainloopContext &aMainloop)
     mServices->mActionsList.UpdateAllActions();
 }
 
-otError Services::LookupAddress(const char *aAddressString, AddressType aType, otIp6Address &aAddress)
+otError Services::LookupAddress(const char   *aAddressString,
+                                AddressType   aType,
+                                otIp6Address &aAddress,
+                                bool          aAllowMulticast)
 {
     otError                  error = OT_ERROR_NONE;
     otIp6InterfaceIdentifier mlEidIid;
@@ -144,9 +149,13 @@ otError Services::LookupAddress(const char *aAddressString, AddressType aType, o
         break;
 
     case kAddressTypeIpv6:
-        SuccessOrExit(ParseUnicastIp6Address(aAddressString, ip6Addr), error = OT_ERROR_PARSE);
+        SuccessOrExit(ParseIp6Address(aAddressString, ip6Addr, aAllowMulticast), error = OT_ERROR_PARSE);
 
-        if (!IsLinkLocalUnicast(ip6Addr))
+        if (IsMulticast(ip6Addr))
+        {
+            VerifyOrExit(IsTmfMulticast(ip6Addr), error = OT_ERROR_INVALID_ARGS);
+        }
+        else if (!IsLinkLocalUnicast(ip6Addr))
         {
             VerifyOrExit(prefix != nullptr, error = OT_ERROR_INVALID_STATE);
             VerifyOrExit(memcmp(ip6Addr.mFields.mComponents.mNetworkPrefix.m8, prefix->m8, sizeof(otMeshLocalPrefix)) ==

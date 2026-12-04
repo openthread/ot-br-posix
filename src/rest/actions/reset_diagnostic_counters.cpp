@@ -57,7 +57,7 @@ ResetDiagnosticCounters::ResetDiagnosticCounters(const cJSON &aJson, Services &a
     // Were guaranteed that Validate has run already
     if (destination != nullptr)
     {
-        mDestination = ReadDestination(*mJson, mDestinationType);
+        mDestination = ReadDestination(*mJson, mDestinationType, /* aAllowMulticast */ true);
     }
 
     cJSON_ArrayForEach(item, types)
@@ -89,7 +89,8 @@ void ResetDiagnosticCounters::Update(void)
 
         if (mDestination != nullptr)
         {
-            otError error = mServices.LookupAddress(mDestination, mDestinationType, destination);
+            otError error =
+                mServices.LookupAddress(mDestination, mDestinationType, destination, /* aAllowMulticast */ true);
 
             if (error != OT_ERROR_NONE && error != OT_ERROR_NOT_FOUND)
             {
@@ -183,7 +184,7 @@ bool ResetDiagnosticCounters::Validate(const cJSON &aJson)
 
     if (destination != nullptr)
     {
-        VerifyOrExit(ReadDestination(aJson, type) != nullptr);
+        VerifyOrExit(ReadDestination(aJson, type, /* aAllowMulticast */ true) != nullptr);
     }
 
     VerifyOrExit(types != nullptr);

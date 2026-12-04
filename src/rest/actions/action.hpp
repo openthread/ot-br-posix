@@ -29,6 +29,8 @@
 #ifndef OTBR_REST_ACTIONS_COMMON_HPP_
 #define OTBR_REST_ACTIONS_COMMON_HPP_
 
+#include <vector>
+
 #include <common/time.hpp>
 
 #include <openthread/error.h>
@@ -123,6 +125,15 @@ public:
      * clean up all used services and transition to state stopped.
      */
     virtual void Stop(void) = 0;
+
+    /**
+     * Called when a pending or active action exceeds its timeout.
+     *
+     * Defaults to Stop(). Actions that collect responses until timeout (such as
+     * multicast diagnostic queries) may override this to complete with the
+     * collected results instead of stopping.
+     */
+    virtual void OnTimeout(void) { Stop(); }
 
     /**
      * Creates a cJSON object representing the action. Called when a get
@@ -222,12 +233,13 @@ protected:
     /**
      * Attempts to read the destination property in an actions attribute cJSON
      *
-     * @param       aJson     The attributes cJSON object.
-     * @param[out]  aType     Written with the address type if found.
+     * @param[in]  aJson            The attributes cJSON object.
+     * @param[out] aType            Written with the address type if found.
+     * @param[in]  aAllowMulticast  Whether TMF-reachable multicast IPv6 literals are permitted.
      *
      * @return  The destination property string if found, nullptr otherwise.
      */
-    static const char *ReadDestination(const cJSON &aJson, AddressType &aType);
+    static const char *ReadDestination(const cJSON &aJson, AddressType &aType, bool aAllowMulticast = false);
 
     /**
      * Adds the timeout entry to the attributes objects.
@@ -237,9 +249,14 @@ protected:
     void JsonifyTimeout(cJSON &aAttributes) const;
 
     /**
-     * Set the relationship to the result of this action.
+     * Set the to-one relationship to the result of this action.
      */
     void SetResult(const std::string &aType, const std::string &aUuid);
+
+    /**
+     * Set the to-many relationship to the results of this action.
+     */
+    void SetResults(const std::string &aType, const std::vector<std::string> &aUuids);
 
     /**
      * The steady_clock created timepoint of the action.
