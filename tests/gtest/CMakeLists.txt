@@ -150,9 +150,11 @@ add_executable(otbr-gtest-advertising-proxy
     ${OTBR_PROJECT_DIRECTORY}/src/common/mainloop_manager.cpp
     ${OTBR_PROJECT_DIRECTORY}/src/common/task_runner.cpp
     ${OTBR_PROJECT_DIRECTORY}/src/common/types.cpp
+    ${OTBR_PROJECT_DIRECTORY}/src/host/posix/cli_daemon.cpp
     ${OTBR_PROJECT_DIRECTORY}/src/mdns/mdns.cpp
     ${OTBR_PROJECT_DIRECTORY}/src/sdp_proxy/advertising_proxy.cpp
     ${OTBR_PROJECT_DIRECTORY}/src/utils/dns_utils.cpp
+    ${OTBR_PROJECT_DIRECTORY}/src/utils/socket_utils.cpp
     ${OTBR_PROJECT_DIRECTORY}/src/utils/string_utils.cpp
     test_advertising_proxy.cpp
 )
@@ -210,6 +212,7 @@ target_include_directories(otbr-posix-gtest-unit
 target_link_libraries(otbr-posix-gtest-unit
     otbr-posix
     openthread-ftd
+    otbr-common
     GTest::gmock_main
 )
 gtest_discover_tests(otbr-posix-gtest-unit PROPERTIES LABELS "sudo")

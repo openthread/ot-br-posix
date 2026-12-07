@@ -131,10 +131,12 @@ RcpHost::RcpHost(const char                      *aInterfaceName,
                  const char                      *aBackboneInterfaceName,
                  bool                             aDryRun,
                  bool                             aEnableAutoAttach,
-                 const char                      *aDataPath)
+                 const char                      *aDataPath,
+                 uint8_t                          aDaemonMode)
     : mInstance(nullptr)
     , mEnableAutoAttach(aEnableAutoAttach)
     , mThreadEnabledState(ThreadEnabledState::kStateDisabled)
+    , mCliDaemon(*this, aDaemonMode)
 {
     VerifyOrDie(aRadioUrls.size() <= OT_PLATFORM_CONFIG_MAX_RADIO_URLS, "Too many Radio URLs!");
 
@@ -308,6 +310,21 @@ void RcpHost::Init(void)
 
     mThreadHelper = MakeUnique<ThreadHelper>(mInstance, this);
 
+    if (!mConfig.mDryRun)
+    {
+        const char *netIfName = otSysGetThreadNetifName();
+
+        // Name the socket after the interface the platform actually got (e.g. a kernel-assigned utun on macOS).
+        if (netIfName == nullptr || netIfName[0] == '\0')
+        {
+            netIfName = mConfig.mInterfaceName;
+        }
+
+        error = mCliDaemon.Init(netIfName != nullptr ? netIfName : "");
+        SuccessOrDie(error, "Failed to init CLI daemon");
+        otCliInit(mInstance, OutputCallback, this);
+    }
+
     OtNetworkProperties::SetInstance(mInstance);
 
 exit:
@@ -355,6 +372,7 @@ void RcpHost::Deinit(void)
 {
     assert(mInstance != nullptr);
 
+    mCliDaemon.Deinit();
     otSysDeinit();
     mInstance = nullptr;
 
@@ -408,6 +426,7 @@ void RcpHost::Update(MainloopContext &aMainloop)
     }
 
     otSysMainloopUpdate(mInstance, &aMainloop);
+    mCliDaemon.Update(aMainloop);
 }
 
 void RcpHost::Process(const MainloopContext &aMainloop)
@@ -415,6 +434,8 @@ void RcpHost::Process(const MainloopContext &aMainloop)
     otTaskletsProcess(mInstance);
 
     otSysMainloopProcess(mInstance, &aMainloop);
+
+    mCliDaemon.Process(aMainloop);
 
     if (IsAutoAttachEnabled() && mThreadHelper->TryResumeNetwork() == OT_ERROR_NONE)
     {
@@ -1210,6 +1231,25 @@ extern "C" void otPlatLogHandleLogLevelChanged(otInstance *aInstance, otLogLevel
 extern "C" void otPlatLogHandleLevelChanged(otLogLevel aLogLevel)
 {
     otbrLogSetLevel(RcpHost::ConvertToOtbrLogLevel(aLogLevel));
+}
+
+otbrError RcpHost::InputCommandLine(const char *aLine)
+{
+    otbrError error = OTBR_ERROR_NONE;
+    char      line[CliDaemon::kCliMaxLineLength];
+    size_t    len = strlen(aLine);
+
+    if (len > sizeof(line) - 1)
+    {
+        errno = ENOMEM;
+        ExitNow(error = OTBR_ERROR_ERRNO);
+    }
+
+    memcpy(line, aLine, len + 1);
+    otCliInputLine(line);
+
+exit:
+    return error;
 }
 
 } // namespace Host

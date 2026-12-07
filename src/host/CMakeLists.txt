@@ -49,6 +49,7 @@ target_link_libraries(otbr-host
         openthread-ftd
         $<$<BOOL:${OTBR_FEATURE_FLAGS}>:otbr-proto>
     PRIVATE
+        openthread-cli-ftd
         otbr-common
         otbr-posix
 )

@@ -117,10 +117,10 @@ const otMeshLocalPrefix *NcpNetworkProperties::GetMeshLocalPrefix(void) const
 
 // ===================================== NcpHost ======================================
 
-NcpHost::NcpHost(const char *aInterfaceName, const char *aBackboneInterfaceName, bool aDryRun)
+NcpHost::NcpHost(const char *aInterfaceName, const char *aBackboneInterfaceName, bool aDryRun, uint8_t aDaemonMode)
     : mIsInitialized(false)
     , mSpinelDriver(*static_cast<ot::Spinel::SpinelDriver *>(otSysGetSpinelDriver()))
-    , mCliDaemon(mNcpSpinel)
+    , mCliDaemon(mNcpSpinel, aDaemonMode)
 {
     memset(&mConfig, 0, sizeof(mConfig));
     mConfig.mInterfaceName         = aInterfaceName;
@@ -138,9 +138,13 @@ void NcpHost::Init(void)
 {
     otSysInit(&mConfig);
     mNcpSpinel.Init(mSpinelDriver, *this);
-    mCliDaemon.Init(mConfig.mInterfaceName);
+    if (!mConfig.mDryRun)
+    {
+        otbrError error = mCliDaemon.Init(mConfig.mInterfaceName != nullptr ? mConfig.mInterfaceName : "");
 
-    mNcpSpinel.CliDaemonSetOutputCallback([this](const char *aOutput) { mCliDaemon.HandleCommandOutput(aOutput); });
+        SuccessOrDie(error, "Failed to init CLI daemon");
+        mNcpSpinel.CliDaemonSetOutputCallback([this](const char *aOutput) { mCliDaemon.OutputFormat("%s", aOutput); });
+    }
 
 #if OTBR_ENABLE_SRP_ADVERTISING_PROXY
 #if OTBR_ENABLE_SRP_SERVER_AUTO_ENABLE_MODE
@@ -161,6 +165,8 @@ void NcpHost::Init(void)
 void NcpHost::Deinit(void)
 {
     mIsInitialized = false;
+    mNcpSpinel.CliDaemonSetOutputCallback(nullptr);
+    mCliDaemon.Deinit();
     mNcpSpinel.Deinit();
     otSysDeinit();
 }
@@ -430,7 +436,7 @@ void NcpHost::Update(MainloopContext &aMainloop)
         aMainloop.mTimeout.tv_usec = 0;
     }
 
-    mCliDaemon.UpdateFdSet(aMainloop);
+    mCliDaemon.Update(aMainloop);
 }
 
 #if OTBR_ENABLE_MDNS
