@@ -139,6 +139,9 @@ private:
     std::string mSocketFilename;
     int         mSessionSocket;
     int         mOutputFd;
+    char        mSessionBuffer[kCliMaxLineLength]; // Partial command line received on the session socket.
+    size_t      mSessionBufferLength;
+    bool        mSessionDiscarding; // Dropping the rest of a command line which is too long.
     uint8_t     mDaemonMode;
 
     Dependencies &mDeps;

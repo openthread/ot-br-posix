@@ -56,7 +56,7 @@
 #include "common/logging.hpp"
 #include "utils/socket_utils.hpp"
 
-// Serve the CLI on the socket where OpenThread's ot-ctl and the web service look for it.
+// Serve the CLI on the socket where ot-ctl and the web service look for it.
 #include "posix/platform/openthread-posix-daemon-config.h"
 
 namespace otbr {
@@ -300,32 +300,86 @@ exit:
 
 void CliDaemon::UnixSocketSessionRead(void)
 {
-    char    buffer[kCliMaxLineLength];
+    static constexpr char kTooLongMessage[] = "Error 7: InvalidArgs\r\n";
+
+    char   *line;
+    char   *end;
+    char   *newline;
     ssize_t received;
 
-    // Leave 1 byte for the null terminator. Each read is one command, as OpenThread's ot-ctl sends it.
-    received = read(mSessionSocket, buffer, sizeof(buffer) - 1);
+    // Always keep 1 byte for the null terminator. A full buffer never survives the previous call, so at least 1 byte
+    // of space is available here.
+    received =
+        read(mSessionSocket, mSessionBuffer + mSessionBufferLength, sizeof(mSessionBuffer) - 1 - mSessionBufferLength);
 
-    if (received > 0)
-    {
-        buffer[received] = '\0';
-        mOutputFd        = mSessionSocket;
-
-        if (mDeps.InputCommandLine(buffer) != OTBR_ERROR_NONE)
-        {
-            otbrLogWarning("Failed to process command line");
-        }
-    }
-    else if (received == 0)
+    if (received == 0)
     {
         otbrLogInfo("Session socket closed by peer");
+
+        // Process a trailing command sent without a newline before the peer shut down its sending side.
+        if (mSessionBufferLength > 0 && !mSessionDiscarding)
+        {
+            mSessionBuffer[mSessionBufferLength] = '\0';
+            ProcessLine(mSessionBuffer, mSessionSocket);
+        }
+
         UnixSocketSessionClear();
+        ExitNow();
     }
-    else if (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)
+
+    if (received < 0)
     {
+        VerifyOrExit(errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK);
         otbrLogWarning("CLI Daemon read: %s", strerror(errno));
         UnixSocketSessionClear();
+        ExitNow();
     }
+
+    mSessionBufferLength += static_cast<size_t>(received);
+
+    line = mSessionBuffer;
+    end  = mSessionBuffer + mSessionBufferLength;
+
+    // Process each complete line as a separate command.
+    while ((newline = static_cast<char *>(memchr(line, '\n', static_cast<size_t>(end - line)))) != nullptr)
+    {
+        *newline = '\0';
+
+        if (mSessionDiscarding)
+        {
+            mSessionDiscarding = false;
+        }
+        else
+        {
+            ProcessLine(line, mSessionSocket);
+        }
+
+        // Writing the output may have failed and closed the session.
+        VerifyOrExit(mSessionSocket != -1);
+
+        line = newline + 1;
+    }
+
+    // Keep the partial line for the next read.
+    mSessionBufferLength = static_cast<size_t>(end - line);
+    memmove(mSessionBuffer, line, mSessionBufferLength);
+
+    if (mSessionBufferLength == sizeof(mSessionBuffer) - 1)
+    {
+        // The buffer is full without a newline. Reject the command in the CLI error format (which also ends a
+        // non-interactive ot-ctl) instead of running a truncated one, and drop the rest of the line.
+        if (!mSessionDiscarding)
+        {
+            otbrLogWarning("CLI command line is too long, dropping it");
+            mSessionDiscarding = true;
+            UnixSocketOutput(kTooLongMessage, sizeof(kTooLongMessage) - 1);
+        }
+
+        mSessionBufferLength = 0;
+    }
+
+exit:
+    return;
 }
 
 otbrError CliDaemon::UnixSocketCreate(const std::string &aNetIfName)
@@ -416,6 +470,8 @@ CliDaemon::CliDaemon(Dependencies &aDependencies, uint8_t aMode)
     , mDaemonLock(-1)
     , mSessionSocket(-1)
     , mOutputFd(-1)
+    , mSessionBufferLength(0)
+    , mSessionDiscarding(false)
     , mDaemonMode(aMode)
     , mDeps(aDependencies)
 {
@@ -533,14 +589,17 @@ void CliDaemon::UnixSocketSessionClear(void)
     {
         close(mSessionSocket);
 
-        // Do not send the remaining output of a pending command to the next session.
+        // Drop the remaining output of a pending command instead of sending it to the next session or the console.
         if (mOutputFd == mSessionSocket)
         {
-            mOutputFd = mConsoleActive ? STDOUT_FILENO : -1;
+            mOutputFd = -1;
         }
 
         mSessionSocket = -1;
     }
+
+    mSessionBufferLength = 0;
+    mSessionDiscarding   = false;
 }
 
 void CliDaemon::Update(MainloopContext &aContext)

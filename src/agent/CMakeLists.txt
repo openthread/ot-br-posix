@@ -64,27 +64,16 @@ endif()
 
 install(TARGETS otbr-agent DESTINATION sbin)
 
-# OpenThread builds its ot-ctl only with OT_DAEMON, which is off since otbr-agent serves the CLI itself.
 add_executable(ot-ctl
-    ${OPENTHREAD_PROJECT_DIRECTORY}/src/posix/client.cpp
-)
-
-target_compile_definitions(ot-ctl PRIVATE
-    "PACKAGE_VERSION=\"${OTBR_VERSION}\""
-    $<$<BOOL:${OTBR_READLINE_NAME}>:HAVE_LIB${OTBR_READLINE_UPPER}=1>
+    otctl.cpp
 )
 
 target_include_directories(ot-ctl PRIVATE
-    ${OPENTHREAD_PROJECT_DIRECTORY}/include
     ${OPENTHREAD_PROJECT_DIRECTORY}/src
-    ${OPENTHREAD_PROJECT_DIRECTORY}/src/core
-    ${OPENTHREAD_PROJECT_DIRECTORY}/src/posix/platform
-    ${OPENTHREAD_PROJECT_DIRECTORY}/src/posix/platform/include
 )
 
 target_link_libraries(ot-ctl PRIVATE
-    ot-posix-config
-    ot-config
+    otbr-config
     ${OTBR_READLINE_LIBS}
 )
 

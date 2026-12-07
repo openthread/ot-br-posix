@@ -114,7 +114,7 @@ static const struct option kOptions[] = {
     {"debug-level", required_argument, nullptr, OTBR_OPT_DEBUG_LEVEL},
     {"help", no_argument, nullptr, OTBR_OPT_HELP},
     {"thread-ifname", required_argument, nullptr, OTBR_OPT_INTERFACE_NAME},
-    {"interactive", no_argument, nullptr, OTBR_OPT_INTERACTIVE},
+    {"interactive", optional_argument, nullptr, OTBR_OPT_INTERACTIVE},
     {"verbose", no_argument, nullptr, OTBR_OPT_VERBOSE},
     {"syslog-disable", no_argument, nullptr, OTBR_OPT_SYSLOG_DISABLE},
     {"version", no_argument, nullptr, OTBR_OPT_VERSION},
@@ -171,8 +171,8 @@ static std::vector<char *> AppendAutoAttachDisableArg(int argc, char *argv[])
 static void PrintHelp(const char *aProgramName)
 {
     fprintf(stderr,
-            "Usage: %s [-I interfaceName] [-B backboneIfName] [-d DEBUG_LEVEL] [-v] [-s] [-i] [--auto-attach[=0/1]] "
-            "RADIO_URL [RADIO_URL]\n"
+            "Usage: %s [-I interfaceName] [-B backboneIfName] [-d DEBUG_LEVEL] [-v] [-s] [-i[cx]] "
+            "[--auto-attach[=0/1]] RADIO_URL [RADIO_URL]\n"
             "         --data-path        Path of directory to store data.\n"
             "     -I, --thread-ifname    Name of the Thread network interface (default: " DEFAULT_INTERFACE_NAME ").\n"
             "     -B, --backbone-ifname  Name of the backbone network interfaces (can be specified multiple times).\n"
@@ -181,7 +181,9 @@ static void PrintHelp(const char *aProgramName)
             "     -v, --verbose          Enable verbose logging (also log to standard error when syslog is enabled).\n"
             "     -s, --syslog-disable   Disable syslog and log only to standard error.\n"
             "     -h, --help             Show this help text.\n"
-            "     -i, --interactive      Serve the CLI on the console (stdin/stdout) instead of the Unix socket.\n"
+            "     -i[cx], --interactive[=cx]\n"
+            "                            Serve the CLI on the console ('c', default) and/or Unix socket ('x').\n"
+            "                            Without this option, the CLI is served on the Unix socket only.\n"
             "     -V, --version          Print the application's version and exit.\n"
             "     --radio-version        Print the radio coprocessor version and exit.\n"
             "     --auto-attach          Whether or not to automatically attach to the saved network (default: 1).\n"
@@ -284,7 +286,7 @@ static int realmain(int argc, char *argv[])
     std::set_new_handler(OnAllocateFailed);
 
     optind = 0;
-    while ((opt = getopt_long(argc, argv, "B:d:hI:iVvs", kOptions, nullptr)) != -1)
+    while ((opt = getopt_long(argc, argv, "B:d:hI:i::Vvs", kOptions, nullptr)) != -1)
     {
         switch (opt)
         {
@@ -305,6 +307,33 @@ static int realmain(int argc, char *argv[])
 
         case OTBR_OPT_INTERACTIVE:
             daemonMode = otbr::CliDaemon::OTBR_DAEMON_MODE_CONSOLE;
+
+            if (optarg != nullptr)
+            {
+                daemonMode = 0;
+
+                for (const char *c = optarg; *c != '\0'; c++)
+                {
+                    switch (*c)
+                    {
+                    case 'c':
+                        daemonMode |= otbr::CliDaemon::OTBR_DAEMON_MODE_CONSOLE;
+                        break;
+                    case 'x':
+                        daemonMode |= otbr::CliDaemon::OTBR_DAEMON_MODE_UNIX_SOCKET;
+                        break;
+                    default:
+                        fprintf(stderr, "Invalid interactive mode: %c\n", *c);
+                        ExitNow(ret = EXIT_FAILURE);
+                    }
+                }
+
+                if (daemonMode == 0)
+                {
+                    fprintf(stderr, "Empty interactive mode\n");
+                    ExitNow(ret = EXIT_FAILURE);
+                }
+            }
             break;
 
         case OTBR_OPT_VERBOSE:
