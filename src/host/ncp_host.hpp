@@ -96,8 +96,9 @@ public:
      * @param[in]   aInterfaceName          A string of the NCP interface name.
      * @param[in]   aBackboneInterfaceName  A string of the backbone interface name.
      * @param[in]   aDryRun                 TRUE to indicate dry-run mode. FALSE otherwise.
+     * @param[in]   aDaemonMode             The CLI daemon mode.
      */
-    NcpHost(const char *aInterfaceName, const char *aBackboneInterfaceName, bool aDryRun);
+    NcpHost(const char *aInterfaceName, const char *aBackboneInterfaceName, bool aDryRun, uint8_t aDaemonMode);
 
     /**
      * Destructor.

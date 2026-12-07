@@ -337,10 +337,12 @@ RcpHost::RcpHost(const char                      *aInterfaceName,
                  const char                      *aBackboneInterfaceName,
                  bool                             aDryRun,
                  bool                             aEnableAutoAttach,
-                 const char                      *aDataPath)
+                 const char                      *aDataPath,
+                 uint8_t                          aDaemonMode)
     : mInstance(nullptr)
     , mEnableAutoAttach(aEnableAutoAttach)
     , mThreadEnabledState(ThreadEnabledState::kStateDisabled)
+    , mCliDaemon(*this, aDaemonMode)
 {
     OTBR_UNUSED_VARIABLE(aInterfaceName);
     OTBR_UNUSED_VARIABLE(aRadioUrls);
@@ -372,6 +374,12 @@ void RcpHost::Update(MainloopContext &aMainloop)
 void RcpHost::Process(const MainloopContext &aMainloop)
 {
     OTBR_UNUSED_VARIABLE(aMainloop);
+}
+
+otbrError RcpHost::InputCommandLine(const char *aLine)
+{
+    OTBR_UNUSED_VARIABLE(aLine);
+    return OTBR_ERROR_NONE;
 }
 
 void RcpHost::RegisterResetHandler(std::function<void(void)> aHandler)
