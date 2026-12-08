@@ -416,6 +416,59 @@ public:
     std::vector<std::string> mCommands;
 };
 
+TEST(CliDaemon, InputCommandLineSplitsLines_AfterReceivingOnSessionSocket)
+{
+    CliDaemonTestAsyncOutput cliDependency;
+    CliDaemon                cliDaemon(cliDependency);
+    int                      clientSocket;
+
+    ASSERT_EQ(cliDaemon.Init("tun0"), OTBR_ERROR_NONE);
+    clientSocket = ConnectCliDaemonClient("/run/openthread-tun0.sock");
+    ASSERT_GE(clientSocket, 0) << "connect failed: " << strerror(errno);
+
+    // Two complete lines and a partial one in a single write, with an empty line before and between them (such as the
+    // leading '\n' sent by OpenThreadClient::Execute()).
+    ASSERT_GE(send(clientSocket, "\nstate\r\n  \r\nversion\nifcon", 25, 0), 0);
+    ProcessCliDaemonUntil(cliDaemon, [&]() { return cliDependency.mCommands.size() >= 2; });
+    ASSERT_EQ(cliDependency.mCommands, (std::vector<std::string>{"state", "version"}));
+
+    // The partial line is completed by the next write.
+    ASSERT_GE(send(clientSocket, "fig\n", 4, 0), 0);
+    ProcessCliDaemonUntil(cliDaemon, [&]() { return cliDependency.mCommands.size() >= 3; });
+    EXPECT_EQ(cliDependency.mCommands, (std::vector<std::string>{"state", "version", "ifconfig"}));
+
+    close(clientSocket);
+    cliDaemon.Deinit();
+}
+
+TEST(CliDaemon, InputCommandLineDropsTooLongLine_AfterReceivingOnSessionSocket)
+{
+    CliDaemonTestAsyncOutput cliDependency;
+    CliDaemon                cliDaemon(cliDependency);
+    int                      clientSocket;
+    std::string              input(kCliMaxLineLength * 2, 'a');
+    char                     recvBuf[kCliMaxLineLength];
+    ssize_t                  received;
+
+    ASSERT_EQ(cliDaemon.Init("tun0"), OTBR_ERROR_NONE);
+    clientSocket = ConnectCliDaemonClient("/run/openthread-tun0.sock");
+    ASSERT_GE(clientSocket, 0) << "connect failed: " << strerror(errno);
+
+    input += "\nstate\n";
+    ASSERT_EQ(send(clientSocket, input.data(), input.size(), 0), static_cast<ssize_t>(input.size()));
+    ProcessCliDaemonUntil(cliDaemon, [&]() { return !cliDependency.mCommands.empty(); });
+
+    EXPECT_EQ(cliDependency.mCommands, (std::vector<std::string>{"state"}));
+
+    received = recv(clientSocket, recvBuf, sizeof(recvBuf) - 1, MSG_DONTWAIT);
+    ASSERT_GT(received, 0);
+    recvBuf[received] = '\0';
+    EXPECT_STREQ(recvBuf, "Error 7: InvalidArgs\r\n");
+
+    close(clientSocket);
+    cliDaemon.Deinit();
+}
+
 TEST(CliDaemon, OutputFormatRoutesToConsole_WhenConsoleModeIsEnabled)
 {
     CliDaemonTestAsyncOutput cliDependency;
@@ -488,7 +541,7 @@ TEST(CliDaemon, OutputFormatIsNotSentToNextSession_AfterSessionCloses)
 
     clientSocket = ConnectCliDaemonClient("/run/openthread-tun0.sock");
     ASSERT_GE(clientSocket, 0) << "connect failed: " << strerror(errno);
-    ASSERT_GE(send(clientSocket, "scan", 4, 0), 0);
+    ASSERT_GE(send(clientSocket, "scan\n", 5, 0), 0);
     ProcessCliDaemonUntil(cliDaemon, [&]() { return !cliDependency.mCommands.empty(); });
     ASSERT_EQ(cliDependency.mCommands, (std::vector<std::string>{"scan"}));
 
@@ -508,6 +561,73 @@ TEST(CliDaemon, OutputFormatIsNotSentToNextSession_AfterSessionCloses)
 
     close(clientSocket);
     cliDaemon.Deinit();
+}
+
+TEST(CliDaemon, OutputFormatIsNotSentToConsole_AfterSessionCloses)
+{
+    CliDaemonTestAsyncOutput cliDependency;
+    CliDaemon   cliDaemon(cliDependency, CliDaemon::OTBR_DAEMON_MODE_CONSOLE | CliDaemon::OTBR_DAEMON_MODE_UNIX_SOCKET);
+    int         stdinFds[2]  = {-1, -1};
+    int         stdoutFds[2] = {-1, -1};
+    int         savedStdin;
+    int         savedStdout;
+    int         clientSocket;
+    char        recvBuf[kCliMaxLineLength];
+    ssize_t     received;
+    std::string consoleOutput;
+
+    savedStdin = dup(STDIN_FILENO);
+    ASSERT_GE(savedStdin, 0);
+    savedStdout = dup(STDOUT_FILENO);
+    ASSERT_GE(savedStdout, 0);
+
+    {
+        ScopeGuard stdioGuard([&]() {
+            cliDaemon.Deinit();
+            dup2(savedStdout, STDOUT_FILENO);
+            dup2(savedStdin, STDIN_FILENO);
+            close(savedStdout);
+            close(savedStdin);
+            for (int fd : {stdinFds[0], stdinFds[1], stdoutFds[1]})
+            {
+                if (fd >= 0)
+                {
+                    close(fd);
+                }
+            }
+        });
+
+        // The console stays open without input, and its output is captured in a pipe.
+        ASSERT_EQ(pipe(stdinFds), 0);
+        ASSERT_GE(dup2(stdinFds[0], STDIN_FILENO), 0);
+        ASSERT_EQ(pipe(stdoutFds), 0);
+        fflush(stdout);
+        ASSERT_GE(dup2(stdoutFds[1], STDOUT_FILENO), 0);
+
+        ASSERT_EQ(cliDaemon.Init("tun0"), OTBR_ERROR_NONE);
+
+        clientSocket = ConnectCliDaemonClient("/run/openthread-tun0.sock");
+        ASSERT_GE(clientSocket, 0) << "connect failed: " << strerror(errno);
+        ASSERT_GE(send(clientSocket, "scan\n", 5, 0), 0);
+        ProcessCliDaemonUntil(cliDaemon, [&]() { return !cliDependency.mCommands.empty(); });
+        ASSERT_EQ(cliDependency.mCommands, (std::vector<std::string>{"scan"}));
+
+        // The client goes away while its command is still pending.
+        close(clientSocket);
+        ProcessCliDaemonIterations(cliDaemon, 3);
+
+        EXPECT_EQ(cliDaemon.OutputFormat("%s", "Done\r\n"), 0);
+    }
+
+    // All writers of the pipe are closed now, read until the end.
+    while ((received = read(stdoutFds[0], recvBuf, sizeof(recvBuf))) > 0)
+    {
+        consoleOutput.append(recvBuf, static_cast<size_t>(received));
+    }
+
+    EXPECT_THAT(consoleOutput, testing::Not(testing::HasSubstr("Done")));
+
+    close(stdoutFds[0]);
 }
 
 TEST(CliDaemon, ProcessLineKeepsEscapedTrailingWhitespace)
