@@ -174,7 +174,7 @@ void Application::Deinit(void)
     mDnssdPlatform.Deinit();
 #endif
 #if OTBR_ENABLE_TREL_DNSSD
-    if (type == OT_COPROCESSOR_RCP)
+    if (type == OT_COPROCESSOR_RCP && mTrelDnssd != nullptr)
     {
         mTrelDnssd->Deinit();
     }
@@ -500,6 +500,9 @@ void Application::InitRcpMode(const std::string &aRestListenAddress, int aRestLi
     mDiscoveryProxy->SetEnabled(true);
 #endif
 #if OTBR_ENABLE_OPENWRT || OTBR_ENABLE_REST_SERVER
+    // UBus and REST servers are initialized once and kept running across
+    // Deinit()/Init() cycles; subsequent calls ignore aRestListenAddress and
+    // aRestListenPort.
     if (!mAreRcpServersInitialized)
     {
         mAreRcpServersInitialized = true;

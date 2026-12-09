@@ -127,6 +127,13 @@ public:
 
     /**
      * This method initializes the Application instance.
+     *
+     * Note: UBus and REST servers are initialized only on the first call to `Init()`;
+     * subsequent `Init()` calls after `Deinit()` keep them running and ignore
+     * @p aRestListenAddress and @p aRestListenPort.
+     *
+     * @param[in] aRestListenAddress  Network address to listen on for the REST server.
+     * @param[in] aRestListenPort     Network port to listen on for the REST server.
      */
     void Init(const std::string &aRestListenAddress, int aRestListenPort);
 
