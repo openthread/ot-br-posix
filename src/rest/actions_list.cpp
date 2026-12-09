@@ -224,7 +224,7 @@ otError ActionsList::UpdateAction(const std::string aUuid)
 
     if (action->IsPendingOrActive() && action->IsBeyondTimeout())
     {
-        action->Stop();
+        action->OnTimeout();
     }
 
 exit:
@@ -245,7 +245,7 @@ otError ActionsList::UpdateAction(const Uuid &aUuid)
 
     if (action->IsPendingOrActive() && action->IsBeyondTimeout())
     {
-        action->Stop();
+        action->OnTimeout();
     }
 
 exit:
@@ -268,7 +268,7 @@ void ActionsList::UpdateAllActions(void)
 
         if (action->IsPendingOrActive() && action->IsBeyondTimeout())
         {
-            action->Stop();
+            action->OnTimeout();
         }
     }
 }

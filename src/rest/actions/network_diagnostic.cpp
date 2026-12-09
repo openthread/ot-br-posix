@@ -50,6 +50,7 @@ NetworkDiagnostic::NetworkDiagnostic(const cJSON &aJson, Services &aServices)
     : BasicActions(aJson, aServices)
     , mDestination(nullptr)
     , mDestinationType(kAddressTypeExt)
+    , mIsMulticast(false)
     , mTypeCount(0)
 {
     cJSON            *item;
@@ -59,7 +60,7 @@ NetworkDiagnostic::NetworkDiagnostic(const cJSON &aJson, Services &aServices)
     cJSON *types = cJSON_GetObjectItemCaseSensitive(mJson, KEY_TYPES);
 
     // Were guaranteed that Validate has run already
-    mDestination = ReadDestination(*mJson, mDestinationType);
+    mDestination = ReadDestination(*mJson, mDestinationType, /* aAllowMulticast */ true);
 
     cJSON_ArrayForEach(item, types)
     {
@@ -89,12 +90,12 @@ std::string NetworkDiagnostic::GetTypeName() const
 
 void NetworkDiagnostic::Update(void)
 {
-    std::string results;
+    std::vector<std::string> results;
 
     if (mStatus == kActionStatusPending)
     {
         otIp6Address address;
-        otError      error = mServices.LookupAddress(mDestination, mDestinationType, address);
+        otError error = mServices.LookupAddress(mDestination, mDestinationType, address, /* aAllowMulticast */ true);
 
         if (error != OT_ERROR_NONE && error != OT_ERROR_NOT_FOUND)
         {
@@ -103,7 +104,12 @@ void NetworkDiagnostic::Update(void)
         }
         SuccessOrExit(error);
 
-        error = mServices.GetNetworkDiagHandler().StartDiagnosticsRequest(address, mTypeList, mTypeCount, mTimeout);
+        // Leave the action pending if its timeout already elapsed while queued so ActionsList stops it.
+        VerifyOrExit(!IsBeyondTimeout());
+
+        mIsMulticast = IsMulticast(address);
+        error        = mServices.GetNetworkDiagHandler().StartDiagnosticsRequest(address, mTypeList, mTypeCount,
+                                                                                 GetCreated() + GetTimeout());
         if (error == OT_ERROR_NONE)
         {
             mStatus = kActionStatusActive;
@@ -117,14 +123,25 @@ void NetworkDiagnostic::Update(void)
 
     if (mStatus == kActionStatusActive)
     {
+        if (mIsMulticast && IsBeyondTimeout())
+        {
+            // Finalize multicast collection before ActionsList::UpdateAllActions() checks IsBeyondTimeout().
+            OTBR_UNUSED_VARIABLE(mServices.GetNetworkDiagHandler().Process());
+        }
+
         switch (mServices.GetNetworkDiagHandler().GetDiagnosticsStatus(
             mDestination, mDestinationType,
             results)) // TODO: add parameter for diagnostic types (mTypeList, mTypeCount)
         {
         case OT_ERROR_NONE:
-            if (!results.empty())
+            if (mIsMulticast)
             {
-                SetResult(mServices.GetDiagnosticsCollection().GetCollectionName(), results);
+                SetResults(mServices.GetDiagnosticsCollection().GetCollectionName(), results);
+                mStatus = kActionStatusCompleted;
+            }
+            else if (!results.empty())
+            {
+                SetResult(mServices.GetDiagnosticsCollection().GetCollectionName(), results[0]);
                 mStatus = kActionStatusCompleted;
             }
             else
@@ -166,6 +183,19 @@ void NetworkDiagnostic::Stop(void)
 
     default:
         break;
+    }
+}
+
+void NetworkDiagnostic::OnTimeout(void)
+{
+    if (mStatus == kActionStatusActive && mIsMulticast)
+    {
+        Update();
+    }
+
+    if (IsPendingOrActive())
+    {
+        Stop();
     }
 }
 
@@ -216,20 +246,30 @@ cJSON *NetworkDiagnostic::Jsonify(std::set<std::string> aFieldset)
 
 bool NetworkDiagnostic::Validate(const cJSON &aJson)
 {
-    bool        ok       = false;
-    std::string errormsg = "ok";
-    AddressType type;
-    Seconds     timeout;
-    cJSON      *item;
-    uint8_t     id;
+    bool         ok          = false;
+    bool         isMulticast = false;
+    std::string  errormsg    = "ok";
+    const char  *destination;
+    AddressType  type;
+    otIp6Address ip6Addr;
+    Seconds      timeout;
+    cJSON       *item;
+    uint8_t      id;
 
     cJSON *types = cJSON_GetObjectItemCaseSensitive(&aJson, KEY_TYPES);
 
     errormsg = KEY_TIMEOUT;
     SuccessOrExit(ReadTimeout(aJson, timeout));
 
-    errormsg = KEY_DESTINATION;
-    VerifyOrExit(ReadDestination(aJson, type) != nullptr);
+    errormsg    = KEY_DESTINATION;
+    destination = ReadDestination(aJson, type, /* aAllowMulticast */ true);
+    VerifyOrExit(destination != nullptr);
+
+    if (type == kAddressTypeIpv6)
+    {
+        SuccessOrExit(ParseIp6Address(destination, ip6Addr, /* aAllowMulticast */ true));
+        isMulticast = IsMulticast(ip6Addr);
+    }
 
     errormsg = KEY_TYPES;
     VerifyOrExit(types != nullptr);
@@ -240,6 +280,7 @@ bool NetworkDiagnostic::Validate(const cJSON &aJson)
         {
             VerifyOrExit(cJSON_IsString(item));
             SuccessOrExit(DiagnosticTypes::FindId(item->valuestring, id));
+            VerifyOrExit(!isMulticast || !DiagnosticTypes::RequiresQuery(id));
             uniqueTypes.insert(id);
         }
         VerifyOrExit(uniqueTypes.size() <= DiagnosticTypes::kMaxTotalCount);

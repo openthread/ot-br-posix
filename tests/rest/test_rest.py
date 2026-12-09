@@ -988,6 +988,7 @@ def api_network_diagnostic_task_test():
     ml_eid_addr = str(ipaddress.IPv6Address(ml_prefix_int | int(ml_eid_iid, 16)))
     link_local_addr = str(ipaddress.IPv6Address((0xfe80 << 112) | (int(ext_addr, 16) ^ (1 << 57))))
     leader_aloc_addr = str(ipaddress.IPv6Address(ml_prefix_int | 0x000000fffe00fc00))
+    realm_local_all_nodes_addr = str(ipaddress.IPv6Address((0xff330040 << 96) | ((ml_prefix_int >> 64) << 32) | 1))
 
     # 1. Valid extended, rloc (0xXXXX and 00XXXX), mleid, and unicast ipv6 (explicit and implicit) tasks complete
     # with non-empty result IDs.
@@ -1029,7 +1030,8 @@ def api_network_diagnostic_task_test():
             diag_data = json.loads(resp.read())["data"]
             assert diag_data["attributes"]["extAddress"].lower() == ext_addr
 
-    # 2. Invalid destination strings (including multicast, unspecified, loopback, IPv4-mapped) are rejected with HTTP 422.
+    # 2. Invalid destination strings (including non-TMF/reserved multicast, unspecified, loopback, IPv4-mapped) are
+    # rejected with HTTP 422.
     for dest_type, invalid_dest in (
         ("extended", "0123456789abcdeg"),
         ("extended", "fd00:0::1234:567"),
@@ -1038,8 +1040,12 @@ def api_network_diagnostic_task_test():
         ("rloc", "fd::12"),
         ("mleid", "0123456789abcdeg"),
         ("ipv6", "not-an-ip"),
-        ("ipv6", "ff03::1"),
-        (None, "ff03::1"),
+        ("ipv6", "ff01::1"),
+        ("ipv6", "ff04::1"),
+        ("ipv6", "ff0e::1"),
+        (None, "ff0e::1"),
+        ("ipv6", "ff02::"),
+        ("ipv6", "ff03::"),
         ("ipv6", "::"),
         ("ipv6", "::1"),
         ("ipv6", "::ffff:192.0.2.1"),
@@ -1091,6 +1097,109 @@ def api_network_diagnostic_task_test():
     item = wait_for_action(action_id, timeout_sec=10)
     assert item["attributes"]["status"] in ("failed", "stopped")
     assert "relationships" not in item
+
+    # 5. Multicast IPv6 getNetworkDiagnosticTask completes after timeout with a to-many result array (or [] on 0 replies).
+    for dest_type, dest, expected_count in (
+        ("ipv6", "ff03::1", 1),
+        (None, "ff03::2", 1),
+        (None, "ff02::1", 1),
+        ("ipv6", realm_local_all_nodes_addr, 1),
+        ("ipv6", "ff03::1234", 0),
+    ):
+        attrs = {
+            "destination": dest,
+            "types": ["extAddress", "rloc16"],
+            "timeout": 1,
+        }
+        if dest_type is not None:
+            attrs["destinationType"] = dest_type
+        action_id = post_action({
+            "type": "getNetworkDiagnosticTask",
+            "attributes": attrs,
+        })
+        item = wait_for_action(action_id, timeout_sec=10)
+        assert item["attributes"]["status"] == "completed", "expected completed for {}={}, got {}".format(
+            dest_type, dest, item)
+        assert item["attributes"]["destinationType"] == "ipv6"
+        result_data = item.get("relationships", {}).get("result", {}).get("data")
+        assert isinstance(result_data, list), "expected to-many result array for {}, got {}".format(dest, item)
+        assert len(result_data) == expected_count, "expected {} results for {}, got {}".format(
+            expected_count, dest, result_data)
+        if expected_count == 1:
+            assert result_data[0]["type"] == "diagnostics"
+            diag_url = "{}/api/diagnostics/{}".format(rest_api_addr, result_data[0]["id"])
+            with urllib.request.urlopen(urllib.request.Request(diag_url,
+                                                               headers={'Accept': 'application/vnd.api+json'})) as resp:
+                assert resp.status == 200
+                diag_data = json.loads(resp.read())["data"]
+                assert diag_data["attributes"]["extAddress"].lower() == ext_addr
+
+    # 6. Multicast getNetworkDiagnosticTask rejects synthesized MeshDiag query TLVs with HTTP 422.
+    for query_tlv in ("children", "childIpv6Addresses", "routerNeighbors"):
+
+        def _post_mcast_query(tlv=query_tlv):
+            return post_action({
+                "type": "getNetworkDiagnosticTask",
+                "attributes": {
+                    "destination": "ff03::1",
+                    "destinationType": "ipv6",
+                    "types": ["extAddress", tlv],
+                    "timeout": 2,
+                },
+            })
+
+        expect_http_error(422, _post_mcast_query)
+
+    # 7. Multicast resetNetworkDiagCounterTask succeeds for TMF multicast and rejects non-TMF multicast with HTTP 422.
+    for dest_type, dest in (("ipv6", "ff03::1"), (None, "ff03::2"), ("ipv6", "ff02::1")):
+        attrs = {
+            "destination": dest,
+            "types": ["macCounters"],
+            "timeout": 5,
+        }
+        if dest_type is not None:
+            attrs["destinationType"] = dest_type
+        action_id = post_action({
+            "type": "resetNetworkDiagCounterTask",
+            "attributes": attrs,
+        })
+        item = wait_for_action(action_id, timeout_sec=10)
+        assert item["attributes"]["status"] == "completed", "expected completed reset for {}, got {}".format(dest, item)
+        assert item["attributes"]["destinationType"] == "ipv6"
+
+    expect_http_error(
+        422,
+        lambda: post_action({
+            "type": "resetNetworkDiagCounterTask",
+            "attributes": {
+                "destination": "ff0e::1",
+                "destinationType": "ipv6",
+                "types": ["macCounters"],
+                "timeout": 5,
+            },
+        }),
+    )
+
+    # 8. getEnergyScanTask remains unicast-only and rejects multicast destinations with HTTP 422.
+    for dest_type, dest in (("ipv6", "ff03::1"), (None, "ff03::1"), ("ipv6", "ff02::1")):
+
+        def _post_mcast_scan(dt=dest_type, d=dest):
+            attrs = {
+                "destination": d,
+                "channelMask": [11],
+                "count": 1,
+                "period": 32,
+                "scanDuration": 10,
+                "timeout": 5,
+            }
+            if dt is not None:
+                attrs["destinationType"] = dt
+            return post_action({
+                "type": "getEnergyScanTask",
+                "attributes": attrs,
+            })
+
+        expect_http_error(422, _post_mcast_scan)
 
     print(" /api/actions getNetworkDiagnosticTask : OK")
 

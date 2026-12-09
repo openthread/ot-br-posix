@@ -127,7 +127,7 @@ static bool IsLocatorIid(const otIp6Address &aAddress)
            (ntohs(aAddress.mFields.m16[6]) == 0xfe00);
 }
 
-otError ParseUnicastIp6Address(const char *aStr, otIp6Address &aAddress)
+otError ParseIp6Address(const char *aStr, otIp6Address &aAddress, bool aAllowMulticast)
 {
     otError    error    = OT_ERROR_PARSE;
     size_t     groupLen = 0;
@@ -157,19 +157,77 @@ otError ParseUnicastIp6Address(const char *aStr, otIp6Address &aAddress)
 
     VerifyOrExit(Ip6Address::FromString(aStr, ip6) == OTBR_ERROR_NONE);
 
-    // Reject multicast (ff00::/8), unspecified (::), loopback (::1), IPv4-mapped (::ffff:0:0/96),
-    // and Subnet-Router Anycast (all-zero IID, RFC 4291 Section 2.6.1).
-    VerifyOrExit(!ip6.IsMulticast());
-    VerifyOrExit(!ip6.IsUnspecified());
-    VerifyOrExit(!ip6.IsLoopback());
-    VerifyOrExit(!ip6.IsIp4Mapped());
-    VerifyOrExit(ip6.m64[1] != 0);
+    if (ip6.IsMulticast())
+    {
+        VerifyOrExit(aAllowMulticast);
+    }
+    else
+    {
+        // Reject unspecified (::), loopback (::1), IPv4-mapped (::ffff:0:0/96),
+        // and Subnet-Router Anycast (all-zero IID, RFC 4291 Section 2.6.1).
+        VerifyOrExit(!ip6.IsUnspecified());
+        VerifyOrExit(!ip6.IsLoopback());
+        VerifyOrExit(!ip6.IsIp4Mapped());
+        VerifyOrExit(ip6.m64[1] != 0);
+    }
 
     ip6.CopyTo(aAddress);
     error = OT_ERROR_NONE;
 
 exit:
     return error;
+}
+
+bool IsMulticast(const otIp6Address &aAddress)
+{
+    return aAddress.mFields.m8[0] == 0xff;
+}
+
+bool IsTmfMulticast(const otIp6Address &aAddress)
+{
+    constexpr uint8_t kLinkLocalScope      = 0x02;
+    constexpr uint8_t kRealmLocalScope     = 0x03;
+    constexpr uint8_t kTransientFlagMask   = 0x10;
+    constexpr uint8_t kPrefixBasedFlagMask = 0x20;
+    constexpr uint8_t kEmbeddedRpFlagMask  = 0x40;
+    constexpr uint8_t kReservedFlagMask    = 0x80;
+
+    uint8_t flags = aAddress.mFields.m8[1] & 0xf0;
+    uint8_t scope = aAddress.mFields.m8[1] & 0x0f;
+    bool    isTmf = false;
+
+    VerifyOrExit(IsMulticast(aAddress));
+    VerifyOrExit((scope == kLinkLocalScope) || (scope == kRealmLocalScope));
+    // Reject reserved bit 7 (RFC 4291), Embedded-RP bit 6 (RFC 3956), and P=1 with T=0 (RFC 3306).
+    VerifyOrExit((flags & (kReservedFlagMask | kEmbeddedRpFlagMask)) == 0);
+    VerifyOrExit(((flags & kPrefixBasedFlagMask) == 0) || ((flags & kTransientFlagMask) != 0));
+
+    if ((flags & kPrefixBasedFlagMask) != 0)
+    {
+        // Unicast-prefix-based multicast (RFC 3306 Section 4): reserved octet == 0, plen <= 64, non-zero group ID.
+        VerifyOrExit(aAddress.mFields.m8[2] == 0);
+        VerifyOrExit(aAddress.mFields.m8[3] <= 64);
+        VerifyOrExit(aAddress.mFields.m32[3] != 0);
+    }
+    else
+    {
+        bool nonZeroGroup = false;
+
+        for (size_t i = 2; i < OT_IP6_ADDRESS_SIZE; ++i)
+        {
+            if (aAddress.mFields.m8[i] != 0)
+            {
+                nonZeroGroup = true;
+                break;
+            }
+        }
+        VerifyOrExit(nonZeroGroup);
+    }
+
+    isTmf = true;
+
+exit:
+    return isTmf;
 }
 
 bool IsLinkLocalUnicast(const otIp6Address &aAddress)

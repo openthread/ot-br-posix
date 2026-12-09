@@ -34,6 +34,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <cJSON.h>
@@ -145,6 +146,7 @@ protected:
     void SetWaitingSingleRequestState(Seconds aTimeout, std::chrono::steady_clock::time_point aStartTime)
     {
         GetDiagHandler().mIsDiscoveryRequest    = false;
+        GetDiagHandler().mIsMulticastRequest    = false;
         GetDiagHandler().mTimeout               = aStartTime + aTimeout;
         GetDiagHandler().mTimeLastAttempt       = aStartTime;
         GetDiagHandler().mRequestStartTime      = aStartTime;
@@ -156,6 +158,8 @@ protected:
         GetDiagHandler().mRequestState          = NetworkDiagHandler::RequestState::kWaiting;
         GetDiagHandler().mDiagQueryRequestState = NetworkDiagHandler::RequestState::kDone;
     }
+
+    void SetRequestTimeout(std::chrono::steady_clock::time_point aTimeout) { GetDiagHandler().mTimeout = aTimeout; }
 
     void SetRequestIp6Address(const otIp6Address &aAddress) { GetDiagHandler().mIp6address = aAddress; }
 
@@ -277,9 +281,10 @@ protected:
         return info;
     }
 
-    static cJSON *BuildNetworkDiagnosticActionRequest(const std::string &aDestination,
-                                                      const std::string &aDestinationType,
-                                                      uint32_t           aTimeoutSec = 5)
+    static cJSON *BuildNetworkDiagnosticActionRequest(const std::string              &aDestination,
+                                                      const std::string              &aDestinationType,
+                                                      uint32_t                        aTimeoutSec = 5,
+                                                      const std::vector<std::string> &aTypes = {"extAddress", "rloc16"})
     {
         cJSON *root       = cJSON_CreateObject();
         cJSON *attributes = cJSON_CreateObject();
@@ -291,8 +296,10 @@ protected:
         {
             cJSON_AddItemToObject(attributes, "destinationType", cJSON_CreateString(aDestinationType.c_str()));
         }
-        cJSON_AddItemToArray(types, cJSON_CreateString("extAddress"));
-        cJSON_AddItemToArray(types, cJSON_CreateString("rloc16"));
+        for (const auto &type : aTypes)
+        {
+            cJSON_AddItemToArray(types, cJSON_CreateString(type.c_str()));
+        }
         cJSON_AddItemToObject(attributes, "types", types);
         cJSON_AddItemToObject(attributes, "timeout", cJSON_CreateNumber(aTimeoutSec));
         cJSON_AddItemToObject(root, "attributes", attributes);
@@ -472,12 +479,12 @@ TEST_F(RestNetworkDiagTest, InvalidDestinationInputRejectedAndCannotCompleteUnfi
             << "Expected ValidateRequest to reject dest=" << ic.mDestination << " type=" << ic.mDestinationType;
 
         // (b) Direct GetDiagnosticsStatus / FillDiagnosticCollection must return OT_ERROR_PARSE,
-        // leave resultUuid empty, and not add any unfiltered item to DiagnosticsCollection.
-        std::string resultUuid;
-        EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(ic.mDestination.c_str(), ic.mAddressType, resultUuid),
+        // leave resultUuids empty, and not add any unfiltered item to DiagnosticsCollection.
+        std::vector<std::string> resultUuids;
+        EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(ic.mDestination.c_str(), ic.mAddressType, resultUuids),
                   OT_ERROR_PARSE)
             << "Expected OT_ERROR_PARSE for dest=" << ic.mDestination;
-        EXPECT_TRUE(resultUuid.empty());
+        EXPECT_TRUE(resultUuids.empty());
         EXPECT_EQ(mServices->GetDiagnosticsCollection().Size(), initialDiagCount);
 
         // (c) Even if a NetworkDiagnostic action is constructed directly with the invalid attributes,
@@ -534,16 +541,16 @@ TEST_F(RestNetworkDiagTest, MultipleCandidateResponsesSelectOnlyMatchingDestinat
     auto verifySelectedDiag = [&](const char *aDest, AddressType aType, const std::string &aExpectedExtAddr,
                                   const otIp6Address *aCandidate3PeerAddr = nullptr) {
         populateCandidates(aCandidate3PeerAddr);
-        const size_t beforeSize = mServices->GetDiagnosticsCollection().Size();
-        std::string  resultUuid;
+        const size_t             beforeSize = mServices->GetDiagnosticsCollection().Size();
+        std::vector<std::string> resultUuids;
 
-        EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(aDest, aType, resultUuid), OT_ERROR_NONE)
+        EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(aDest, aType, resultUuids), OT_ERROR_NONE)
             << "Failed for dest=" << aDest;
-        ASSERT_FALSE(resultUuid.empty());
+        ASSERT_EQ(resultUuids.size(), 1U);
         // Exactly one diagnostic item must be added (later non-matching entries must not also be added).
         EXPECT_EQ(mServices->GetDiagnosticsCollection().Size(), beforeSize + 1);
 
-        BasicDiagnostics *item = mServices->GetDiagnosticsCollection().GetItem(resultUuid);
+        BasicDiagnostics *item = mServices->GetDiagnosticsCollection().GetItem(resultUuids[0]);
         ASSERT_NE(item, nullptr);
 
         cJSON *json = cJSON_Parse(item->ToJsonApiItem({}).c_str());
@@ -605,14 +612,14 @@ TEST_F(RestNetworkDiagTest, RetainedDiagnosticsFromPreviousTaskNotReturnedForNew
     GetDiagSet()[rloc16] = MakeDiagInfo(rloc16, *extAddr, mlEid, {*mlEid}, staleTime);
     SetFinishedState();
 
-    std::string resultUuid;
-    EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(GetSelfRlocHexString().c_str(), kAddressTypeRloc, resultUuid),
+    std::vector<std::string> resultUuids;
+    EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(GetSelfRlocHexString().c_str(), kAddressTypeRloc, resultUuids),
               OT_ERROR_NOT_FOUND);
-    EXPECT_TRUE(resultUuid.empty());
+    EXPECT_TRUE(resultUuids.empty());
 
-    EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(GetSelfMlEidIidString().c_str(), kAddressTypeMleid, resultUuid),
+    EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(GetSelfMlEidIidString().c_str(), kAddressTypeMleid, resultUuids),
               OT_ERROR_NOT_FOUND);
-    EXPECT_TRUE(resultUuid.empty());
+    EXPECT_TRUE(resultUuids.empty());
 }
 
 // 5. No-response and no-match cases do not produce a successful completed action with an empty result ID.
@@ -779,7 +786,8 @@ TEST_F(RestNetworkDiagTest, CompletedUnicastIpv6TasksReturnValidDiagnosticItem)
 }
 
 // 7. ReadDestination and ValidateRequest accept auto-detected unicast IPv6 literals (including 6- and 16-char)
-//    and reject malformed, multicast, unspecified, loopback, IPv4-mapped, anycast, and mismatched types.
+//    and reject malformed, non-TMF/invalid multicast, unspecified, loopback, IPv4-mapped, anycast, and mismatched
+//    types.
 TEST_F(RestNetworkDiagTest, UnicastIpv6ValidationAndAutoDetection)
 {
     // Length 6 and length 16 IPv6 literals containing ':' must auto-detect as ipv6, not rloc or extended.
@@ -805,43 +813,54 @@ TEST_F(RestNetworkDiagTest, UnicastIpv6ValidationAndAutoDetection)
     {
         std::string mDestination;
         std::string mDestinationType;
-        bool        mCheckParseStatus;
+        otError     mExpectedStatus;
+        bool        mCheckStatus;
     };
 
     std::vector<InvalidCase> invalidCases = {
-        {"", "ipv6", true},
-        {":", "ipv6", true},
-        {"not-an-ip", "ipv6", true},
-        {"fe80::1:", "ipv6", true},
-        {"1:2:3:4:5:6:7:8::", "ipv6", true},
-        {"::1:2:3:4:5:6:7:8", "ipv6", true},
-        {"1:2:3:4::5:6:7:8", "ipv6", true},
-        {"fd00:0:0:0:0:0::192.0.2.1", "ipv6", true},
-        {"fe80::00001", "ipv6", true},
-        {"2001:db8::a::b", "ipv6", true},
-        {"fe80::1/64", "ipv6", true},
-        {"fe80::1%wpan0", "ipv6", true},
-        {"fe80::g", "ipv6", true},
-        {"0123456789abcdef", "ipv6", true},
-        {"0x0400", "ipv6", true},
-        {"192.0.2.1", "ipv6", true},
-        {"ff02::1", "ipv6", true},
-        {"ff03::1", "ipv6", true},
-        {"ff03::2", "ipv6", true},
-        {"ff03::1", "", true},
-        {"::", "ipv6", true},
-        {"::", "", true},
-        {"::1", "ipv6", true},
-        {"::1", "", true},
-        {"::ffff:192.0.2.1", "ipv6", true},
-        {"::ffff:192.0.2.1", "", true},
-        {"fe80::", "ipv6", true},
-        {"fdde:ad00:beef::", "ipv6", true},
+        {"", "ipv6", OT_ERROR_PARSE, true},
+        {":", "ipv6", OT_ERROR_PARSE, true},
+        {"not-an-ip", "ipv6", OT_ERROR_PARSE, true},
+        {"fe80::1:", "ipv6", OT_ERROR_PARSE, true},
+        {"1:2:3:4:5:6:7:8::", "ipv6", OT_ERROR_PARSE, true},
+        {"::1:2:3:4:5:6:7:8", "ipv6", OT_ERROR_PARSE, true},
+        {"1:2:3:4::5:6:7:8", "ipv6", OT_ERROR_PARSE, true},
+        {"fd00:0:0:0:0:0::192.0.2.1", "ipv6", OT_ERROR_PARSE, true},
+        {"fe80::00001", "ipv6", OT_ERROR_PARSE, true},
+        {"2001:db8::a::b", "ipv6", OT_ERROR_PARSE, true},
+        {"fe80::1/64", "ipv6", OT_ERROR_PARSE, true},
+        {"fe80::1%wpan0", "ipv6", OT_ERROR_PARSE, true},
+        {"fe80::g", "ipv6", OT_ERROR_PARSE, true},
+        {"0123456789abcdef", "ipv6", OT_ERROR_PARSE, true},
+        {"0x0400", "ipv6", OT_ERROR_PARSE, true},
+        {"192.0.2.1", "ipv6", OT_ERROR_PARSE, true},
+        {"ff00::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff01::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff04::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff05::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff08::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff0e::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff0f::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff0e::1", "", OT_ERROR_INVALID_ARGS, true},
+        {"ff02::", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff03::", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff23::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff83::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff33:41::1", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"ff33:40:fdde:ad00:beef::", "ipv6", OT_ERROR_INVALID_ARGS, true},
+        {"::", "ipv6", OT_ERROR_PARSE, true},
+        {"::", "", OT_ERROR_PARSE, true},
+        {"::1", "ipv6", OT_ERROR_PARSE, true},
+        {"::1", "", OT_ERROR_PARSE, true},
+        {"::ffff:192.0.2.1", "ipv6", OT_ERROR_PARSE, true},
+        {"::ffff:192.0.2.1", "", OT_ERROR_PARSE, true},
+        {"fe80::", "ipv6", OT_ERROR_PARSE, true},
+        {"fdde:ad00:beef::", "ipv6", OT_ERROR_PARSE, true},
         // Explicit non-ipv6 types must continue to reject IPv6 strings (even 6-char and 16-char).
-        {"fd00:0::1234:567", "extended", false},
-        {"fd00:0::1234:567", "mleid", false},
-        {"fd::12", "rloc", false},
-        {"fe80::1", "extended", false},
+        {"fd00:0::1234:567", "extended", OT_ERROR_NONE, false},
+        {"fd00:0::1234:567", "mleid", OT_ERROR_NONE, false},
+        {"fd::12", "rloc", OT_ERROR_NONE, false},
+        {"fe80::1", "extended", OT_ERROR_NONE, false},
     };
 
     const auto          now     = std::chrono::steady_clock::now();
@@ -863,13 +882,13 @@ TEST_F(RestNetworkDiagTest, UnicastIpv6ValidationAndAutoDetection)
             << "Expected ValidateRequest to reject dest=" << ic.mDestination << " type=" << ic.mDestinationType;
         cJSON_Delete(req);
 
-        if (ic.mCheckParseStatus)
+        if (ic.mCheckStatus)
         {
-            std::string resultUuid;
-            EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(ic.mDestination.c_str(), kAddressTypeIpv6, resultUuid),
-                      OT_ERROR_PARSE)
-                << "Expected OT_ERROR_PARSE for dest=" << ic.mDestination;
-            EXPECT_TRUE(resultUuid.empty());
+            std::vector<std::string> resultUuids;
+            EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(ic.mDestination.c_str(), kAddressTypeIpv6, resultUuids),
+                      ic.mExpectedStatus)
+                << "Unexpected status for dest=" << ic.mDestination;
+            EXPECT_TRUE(resultUuids.empty());
             EXPECT_EQ(mServices->GetDiagnosticsCollection().Size(), initialDiagCount);
         }
     }
@@ -1017,15 +1036,15 @@ TEST_F(RestNetworkDiagTest, NetworkDiagHandlerIpv6CorrelationAndFallback)
 
         auto verifySelected = [&](const otIp6Address &aTarget, const std::string &aExpectedExtAddr) {
             populate();
-            const size_t beforeSize = mServices->GetDiagnosticsCollection().Size();
-            std::string  resultUuid;
+            const size_t             beforeSize = mServices->GetDiagnosticsCollection().Size();
+            std::vector<std::string> resultUuids;
             EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(Ip6AddressToString(aTarget).c_str(), kAddressTypeIpv6,
-                                                            resultUuid),
+                                                            resultUuids),
                       OT_ERROR_NONE);
-            ASSERT_FALSE(resultUuid.empty());
+            ASSERT_EQ(resultUuids.size(), 1U);
             EXPECT_EQ(mServices->GetDiagnosticsCollection().Size(), beforeSize + 1);
 
-            BasicDiagnostics *item = mServices->GetDiagnosticsCollection().GetItem(resultUuid);
+            BasicDiagnostics *item = mServices->GetDiagnosticsCollection().GetItem(resultUuids[0]);
             ASSERT_NE(item, nullptr);
             cJSON *json = cJSON_Parse(item->ToJsonApiItem({}).c_str());
             ASSERT_NE(json, nullptr);
@@ -1049,11 +1068,11 @@ TEST_F(RestNetworkDiagTest, NetworkDiagHandlerIpv6CorrelationAndFallback)
 
         // Link-Local address sharing IID with Candidate 1's ML-EID must NOT match Candidate 1.
         populate();
-        std::string resultUuid;
+        std::vector<std::string> resultUuids;
         EXPECT_EQ(
-            GetDiagHandler().GetDiagnosticsStatus(Ip6AddressToString(peer1Ll).c_str(), kAddressTypeIpv6, resultUuid),
+            GetDiagHandler().GetDiagnosticsStatus(Ip6AddressToString(peer1Ll).c_str(), kAddressTypeIpv6, resultUuids),
             OT_ERROR_NOT_FOUND);
-        EXPECT_TRUE(resultUuid.empty());
+        EXPECT_TRUE(resultUuids.empty());
 
         // Stale entry (mStartTime < mRequestStartTime) must be ignored for kAddressTypeIpv6.
         const auto staleTime = now - std::chrono::seconds(10);
@@ -1062,9 +1081,9 @@ TEST_F(RestNetworkDiagTest, NetworkDiagHandlerIpv6CorrelationAndFallback)
         GetDiagSet()[0x0400] = MakeDiagInfo(0x0400, ext1, &peer1Ml, {peer1Ml}, staleTime);
         SetFinishedState();
         EXPECT_EQ(
-            GetDiagHandler().GetDiagnosticsStatus(Ip6AddressToString(peer1Ml).c_str(), kAddressTypeIpv6, resultUuid),
+            GetDiagHandler().GetDiagnosticsStatus(Ip6AddressToString(peer1Ml).c_str(), kAddressTypeIpv6, resultUuids),
             OT_ERROR_NOT_FOUND);
-        EXPECT_TRUE(resultUuid.empty());
+        EXPECT_TRUE(resultUuids.empty());
     }
 }
 
@@ -1151,6 +1170,507 @@ TEST_F(RestNetworkDiagTest, AllDestinationActionsHandleIpv6AndFailOnInvalidScope
             EXPECT_EQ(action.GetStatus(), actions::kActionStatusFailed) << "EnergyScan addr=" << badScopeAddr;
             cJSON_Delete(req);
         }
+    }
+}
+
+// 11. Multicast IPv6 validation, scope filtering, action gating, and MeshDiag query TLV rejection.
+TEST_F(RestNetworkDiagTest, MulticastIpv6ValidationAndLookupScope)
+{
+    const std::string realmLocalAllNodes =
+        Ip6AddressToString(*otThreadGetRealmLocalAllThreadNodesMulticastAddress(GetInstance()));
+    const std::string linkLocalAllNodes =
+        Ip6AddressToString(*otThreadGetLinkLocalAllThreadNodesMulticastAddress(GetInstance()));
+
+    const std::vector<std::string> validMulticast = {
+        "ff02::1", "ff02::2", "ff03::1", "ff03::2", "ff03::fc", "FF03::1", linkLocalAllNodes, realmLocalAllNodes,
+    };
+    const std::vector<std::string> invalidMulticast = {
+        "ff00::1",
+        "ff01::1",
+        "ff04::1",
+        "ff05::1",
+        "ff08::1",
+        "ff0e::1",
+        "ff0f::1",
+        "ff02::",
+        "ff03::",
+        "ff23::1",
+        "ff43::1",
+        "ff53::1",
+        "ff72::1",
+        "ff73::1",
+        "ff83::1",
+        "ff33:41::1",
+        "ff33:0140:fdde:ad00:beef::1",
+        "ff33:40:fdde:ad00:beef::",
+    };
+
+    otIp6Address addr;
+    otIp6Address expected;
+    ASSERT_EQ(otIp6AddressFromString("fe80::1234", &expected), OT_ERROR_NONE);
+
+    Services nullServices;
+    nullServices.Init(nullptr);
+
+    for (const std::string &mcast : validMulticast)
+    {
+        for (const std::string &destType : std::vector<std::string>{"ipv6", ""})
+        {
+            // getNetworkDiagnosticTask and resetNetworkDiagCounterTask accept valid TMF multicast.
+            cJSON *diagReq = BuildNetworkDiagnosticActionRequest(mcast, destType);
+            ASSERT_NE(diagReq, nullptr);
+            EXPECT_TRUE(mServices->GetActionsList().ValidateRequest(diagReq))
+                << "Expected valid diag multicast: " << mcast << " type=" << destType;
+            cJSON_Delete(diagReq);
+
+            cJSON *resetReq = BuildResetDiagCountersActionRequest(mcast, destType);
+            ASSERT_NE(resetReq, nullptr);
+            EXPECT_TRUE(mServices->GetActionsList().ValidateRequest(resetReq))
+                << "Expected valid reset multicast: " << mcast << " type=" << destType;
+            cJSON_Delete(resetReq);
+
+            // getEnergyScanTask remains unicast-only and rejects multicast.
+            cJSON *scanReq = BuildEnergyScanActionRequest(mcast, destType);
+            ASSERT_NE(scanReq, nullptr);
+            EXPECT_FALSE(mServices->GetActionsList().ValidateRequest(scanReq))
+                << "Expected EnergyScan to reject multicast: " << mcast << " type=" << destType;
+            cJSON_Delete(scanReq);
+        }
+
+        // LookupAddress accepts TMF multicast when allowed (including with null otInstance) and rejects when not.
+        otIp6Address parsed;
+        ASSERT_EQ(otIp6AddressFromString(mcast.c_str(), &parsed), OT_ERROR_NONE);
+        EXPECT_EQ(mServices->LookupAddress(mcast.c_str(), kAddressTypeIpv6, addr, /* aAllowMulticast */ true),
+                  OT_ERROR_NONE);
+        EXPECT_TRUE(otIp6IsAddressEqual(&addr, &parsed));
+        EXPECT_EQ(nullServices.LookupAddress(mcast.c_str(), kAddressTypeIpv6, addr, /* aAllowMulticast */ true),
+                  OT_ERROR_NONE);
+        EXPECT_TRUE(otIp6IsAddressEqual(&addr, &parsed));
+
+        addr = expected;
+        EXPECT_EQ(mServices->LookupAddress(mcast.c_str(), kAddressTypeIpv6, addr, /* aAllowMulticast */ false),
+                  OT_ERROR_PARSE);
+        EXPECT_TRUE(otIp6IsAddressEqual(&addr, &expected));
+    }
+
+    for (const std::string &badMcast : invalidMulticast)
+    {
+        cJSON *diagReq = BuildNetworkDiagnosticActionRequest(badMcast, "ipv6");
+        EXPECT_FALSE(mServices->GetActionsList().ValidateRequest(diagReq)) << "badMcast=" << badMcast;
+        cJSON_Delete(diagReq);
+
+        cJSON *resetReq = BuildResetDiagCountersActionRequest(badMcast, "ipv6");
+        EXPECT_FALSE(mServices->GetActionsList().ValidateRequest(resetReq)) << "badMcast=" << badMcast;
+        cJSON_Delete(resetReq);
+
+        cJSON *scanReq = BuildEnergyScanActionRequest(badMcast, "ipv6");
+        EXPECT_FALSE(mServices->GetActionsList().ValidateRequest(scanReq)) << "badMcast=" << badMcast;
+        cJSON_Delete(scanReq);
+
+        addr = expected;
+        EXPECT_EQ(mServices->LookupAddress(badMcast.c_str(), kAddressTypeIpv6, addr, /* aAllowMulticast */ true),
+                  OT_ERROR_INVALID_ARGS)
+            << "badMcast=" << badMcast;
+        EXPECT_TRUE(otIp6IsAddressEqual(&addr, &expected));
+    }
+
+    // MeshDiag query pseudo-TLVs are rejected for multicast getNetworkDiagnosticTask but still allowed for unicast.
+    const std::string selfMlEid = GetSelfMlEidString();
+    for (const std::string &queryTlv : std::vector<std::string>{"children", "childIpv6Addresses", "routerNeighbors"})
+    {
+        cJSON *mcastReq = BuildNetworkDiagnosticActionRequest("ff03::1", "ipv6", 2, {"extAddress", queryTlv});
+        EXPECT_FALSE(mServices->GetActionsList().ValidateRequest(mcastReq)) << "queryTlv=" << queryTlv;
+        cJSON_Delete(mcastReq);
+
+        cJSON *unicastReq = BuildNetworkDiagnosticActionRequest(selfMlEid, "ipv6", 2, {"extAddress", queryTlv});
+        EXPECT_TRUE(mServices->GetActionsList().ValidateRequest(unicastReq)) << "queryTlv=" << queryTlv;
+        cJSON_Delete(unicastReq);
+    }
+
+    // Defense-in-depth: StartDiagnosticsRequest rejects MeshDiag query TLVs and non-TMF scopes on multicast.
+    otIp6Address mcastAddr;
+    ASSERT_EQ(otIp6AddressFromString("ff03::1", &mcastAddr), OT_ERROR_NONE);
+    uint8_t queryTlvs[] = {OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS, OT_NETWORK_DIAGNOSTIC_TLV_CHILD};
+    EXPECT_EQ(GetDiagHandler().StartDiagnosticsRequest(mcastAddr, queryTlvs, sizeof(queryTlvs), Seconds(1)),
+              OT_ERROR_INVALID_ARGS);
+
+    otIp6Address globalMcast;
+    ASSERT_EQ(otIp6AddressFromString("ff0e::1", &globalMcast), OT_ERROR_NONE);
+    uint8_t normalTlvs[] = {OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS, OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS};
+    EXPECT_EQ(GetDiagHandler().StartDiagnosticsRequest(globalMcast, normalTlvs, sizeof(normalTlvs), Seconds(1)),
+              OT_ERROR_INVALID_ARGS);
+}
+
+// 12. End-to-end multicast getNetworkDiagnosticTask (including zero-response group) and resetNetworkDiagCounterTask.
+TEST_F(RestNetworkDiagTest, MulticastDiagnosticAndResetActionsCompleteWithToManyResults)
+{
+    const std::string expectedExtAddr = GetSelfExtAddrString();
+    const std::string realmLocalAllNodes =
+        Ip6AddressToString(*otThreadGetRealmLocalAllThreadNodesMulticastAddress(GetInstance()));
+
+    // Clear devices collection to prove multicast ipv6 destinations do not depend on /api/devices.
+    mServices->GetDevicesCollection().DeleteAll();
+
+    struct MulticastCase
+    {
+        std::string mDestination;
+        std::string mDestinationType;
+        size_t      mExpectedResults;
+    };
+
+    const std::vector<MulticastCase> cases = {
+        {"ff03::1", "ipv6", 1},          {"ff03::2", "", 1},        {"ff02::1", "", 1},
+        {realmLocalAllNodes, "ipv6", 1}, {"ff03::1234", "ipv6", 0},
+    };
+
+    for (const auto &tc : cases)
+    {
+        cJSON *req = BuildNetworkDiagnosticActionRequest(tc.mDestination, tc.mDestinationType, /* aTimeoutSec */ 1);
+        ASSERT_NE(req, nullptr);
+        ASSERT_TRUE(mServices->GetActionsList().ValidateRequest(req));
+
+        std::string actionUuid;
+        ASSERT_EQ(mServices->GetActionsList().CreateAction(req, actionUuid), OT_ERROR_NONE);
+        cJSON_Delete(req);
+
+        actions::BasicActions *action = mServices->GetActionsList().GetItem(actionUuid);
+        ASSERT_NE(action, nullptr);
+
+        MainloopProcessUntil(mMainloop, 3, [action]() { return !action->IsPendingOrActive(); });
+        EXPECT_EQ(action->GetStatus(), actions::kActionStatusCompleted) << "dest=" << tc.mDestination;
+
+        cJSON *actionJson = cJSON_Parse(action->ToJsonApiItem({}).c_str());
+        ASSERT_NE(actionJson, nullptr);
+
+        cJSON *attrs    = cJSON_GetObjectItemCaseSensitive(actionJson, "attributes");
+        cJSON *status   = (attrs != nullptr) ? cJSON_GetObjectItemCaseSensitive(attrs, "status") : nullptr;
+        cJSON *destType = (attrs != nullptr) ? cJSON_GetObjectItemCaseSensitive(attrs, "destinationType") : nullptr;
+        ASSERT_TRUE(cJSON_IsString(status));
+        EXPECT_STREQ(status->valuestring, "completed");
+        ASSERT_TRUE(cJSON_IsString(destType));
+        EXPECT_STREQ(destType->valuestring, "ipv6");
+
+        cJSON *relationships = cJSON_GetObjectItemCaseSensitive(actionJson, "relationships");
+        ASSERT_NE(relationships, nullptr);
+        cJSON *result = cJSON_GetObjectItemCaseSensitive(relationships, "result");
+        ASSERT_NE(result, nullptr);
+        cJSON *data = cJSON_GetObjectItemCaseSensitive(result, "data");
+        ASSERT_TRUE(cJSON_IsArray(data)) << "Expected to-many array for multicast dest=" << tc.mDestination;
+        ASSERT_EQ(static_cast<size_t>(cJSON_GetArraySize(data)), tc.mExpectedResults);
+
+        if (tc.mExpectedResults == 1)
+        {
+            cJSON *entry  = cJSON_GetArrayItem(data, 0);
+            cJSON *type   = cJSON_GetObjectItemCaseSensitive(entry, "type");
+            cJSON *itemId = cJSON_GetObjectItemCaseSensitive(entry, "id");
+            ASSERT_TRUE(cJSON_IsString(type));
+            EXPECT_STREQ(type->valuestring, "diagnostics");
+            ASSERT_TRUE(cJSON_IsString(itemId));
+
+            BasicDiagnostics *diagItem = mServices->GetDiagnosticsCollection().GetItem(itemId->valuestring);
+            ASSERT_NE(diagItem, nullptr);
+            cJSON *diagJson    = cJSON_Parse(diagItem->ToJsonApiItem({}).c_str());
+            cJSON *diagAttrs   = cJSON_GetObjectItemCaseSensitive(diagJson, "attributes");
+            cJSON *diagExtAddr = cJSON_GetObjectItemCaseSensitive(diagAttrs, "extAddress");
+            ASSERT_TRUE(cJSON_IsString(diagExtAddr));
+            EXPECT_EQ(StringUtils::ToLowercase(diagExtAddr->valuestring), expectedExtAddr);
+            cJSON_Delete(diagJson);
+        }
+
+        cJSON_Delete(actionJson);
+    }
+
+    // ResetDiagnosticCounters completes with explicit and omitted destinationType for multicast IPv6.
+    for (const auto &tc :
+         std::vector<std::pair<std::string, std::string>>{{"ff03::1", "ipv6"}, {"ff03::2", ""}, {"ff02::1", "ipv6"}})
+    {
+        cJSON *req = BuildResetDiagCountersActionRequest(tc.first, tc.second);
+        ASSERT_NE(req, nullptr);
+        ASSERT_TRUE(mServices->GetActionsList().ValidateRequest(req));
+
+        cJSON                           *attributes = cJSON_GetObjectItemCaseSensitive(req, "attributes");
+        actions::ResetDiagnosticCounters action(*attributes, *mServices);
+        action.Update();
+        EXPECT_EQ(action.GetStatus(), actions::kActionStatusCompleted) << "dest=" << tc.first;
+
+        cJSON *actionJson = cJSON_Parse(action.ToJsonApiItem({}).c_str());
+        ASSERT_NE(actionJson, nullptr);
+        cJSON *attrs = cJSON_GetObjectItemCaseSensitive(actionJson, "attributes");
+        cJSON *dt    = cJSON_GetObjectItemCaseSensitive(attrs, "destinationType");
+        ASSERT_TRUE(cJSON_IsString(dt));
+        EXPECT_STREQ(dt->valuestring, "ipv6");
+        cJSON_Delete(actionJson);
+        cJSON_Delete(req);
+    }
+}
+
+// 13. Multicast NetworkDiagHandler collects multiple responders in deterministic order, waits until timeout,
+//     ignores stale entries, and enforces unicast/multicast mode isolation.
+TEST_F(RestNetworkDiagTest, MulticastHandlerCollectsMultipleRespondersAndEnforcesMode)
+{
+    const otMeshLocalPrefix *mlPrefix = otThreadGetMeshLocalPrefix(GetInstance());
+    ASSERT_NE(mlPrefix, nullptr);
+
+    auto makeRlocAddr = [mlPrefix](uint16_t aRloc16) {
+        otIp6Address addr = {};
+        memcpy(addr.mFields.m8, mlPrefix->m8, sizeof(mlPrefix->m8));
+        addr.mFields.m8[11] = 0xff;
+        addr.mFields.m8[12] = 0xfe;
+        addr.mFields.m8[14] = static_cast<uint8_t>(aRloc16 >> 8);
+        addr.mFields.m8[15] = static_cast<uint8_t>(aRloc16 & 0xff);
+        return addr;
+    };
+
+    auto makeDiagMessage = [&](uint16_t aRloc16, const otExtAddress &aExtAddr) {
+        uint8_t payload[14] = {
+            OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS,
+            8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS,
+            2,
+            static_cast<uint8_t>(aRloc16 >> 8),
+            static_cast<uint8_t>(aRloc16 & 0xff),
+        };
+        memcpy(&payload[2], aExtAddr.m8, OT_EXT_ADDRESS_SIZE);
+        otMessage *msg = otIp6NewMessage(GetInstance(), nullptr);
+        EXPECT_NE(msg, nullptr);
+        EXPECT_EQ(otMessageAppend(msg, payload, sizeof(payload)), OT_ERROR_NONE);
+        return msg;
+    };
+
+    cJSON *req = BuildNetworkDiagnosticActionRequest("ff03::1", "ipv6", /* aTimeoutSec */ 5);
+    ASSERT_NE(req, nullptr);
+    cJSON                     *attributes = cJSON_GetObjectItemCaseSensitive(req, "attributes");
+    actions::NetworkDiagnostic action(*attributes, *mServices);
+
+    action.Update();
+    ASSERT_EQ(action.GetStatus(), actions::kActionStatusActive);
+
+    // Clear loopback self entry so we test deterministic multi-responder ingestion cleanly.
+    GetDiagSet().clear();
+
+    const otExtAddress ext1 = {{0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x01}};
+    const otExtAddress ext2 = {{0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x02}};
+    const otExtAddress ext3 = {{0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33, 0x03}};
+    const otExtAddress ext4 = {{0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x04}};
+
+    // Deliver responses out of RLOC16 order from distinct unicast peer addresses.
+    for (const auto &responder :
+         std::vector<std::pair<uint16_t, otExtAddress>>{{0x0c00, ext3}, {0x0400, ext1}, {0x0800, ext2}})
+    {
+        otMessage    *msg     = makeDiagMessage(responder.first, responder.second);
+        otMessageInfo msgInfo = {};
+        msgInfo.mPeerAddr     = makeRlocAddr(responder.first);
+        InvokeDiagnosticResponseHandler(OT_ERROR_NONE, msg, &msgInfo);
+        otMessageFree(msg);
+    }
+
+    // Verify Services::Update clamps mainloop timeout to the active diagnostic deadline.
+    {
+        MainloopContext ctx = {};
+        ctx.mTimeout.tv_sec = 60;
+        mServices->Update(ctx);
+        EXPECT_LE(ctx.mTimeout.tv_sec, 5);
+    }
+
+    // Multicast collection must not populate MeshDiag query maps and must stay active until timeout.
+    EXPECT_TRUE(GetChildTables().empty());
+    EXPECT_TRUE(GetChildIps().empty());
+    EXPECT_TRUE(GetRouterNeighbors().empty());
+
+    ProcessDiagHandler();
+    action.Update();
+    EXPECT_EQ(action.GetStatus(), actions::kActionStatusActive);
+
+    // Inject a stale entry (mStartTime < mRequestStartTime) and verify it is excluded.
+    const auto   staleTime = GetRequestStartTime() - std::chrono::seconds(10);
+    otIp6Address stalePeer = makeRlocAddr(0x1000);
+    GetDiagSet()[0x1000]   = MakeDiagInfo(0x1000, ext4, &stalePeer, {stalePeer}, staleTime);
+
+    // Expire the collection deadline and verify completion with all 3 fresh items sorted by RLOC16.
+    SetRequestTimeout(std::chrono::steady_clock::now() - std::chrono::seconds(1));
+    ProcessDiagHandler();
+
+    // Mode and group mismatch checks: unicast or a different multicast group must not read back an ff03::1 request.
+    std::vector<std::string> mismatchUuids;
+    EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus(GetSelfMlEidString().c_str(), kAddressTypeIpv6, mismatchUuids),
+              OT_ERROR_INVALID_ARGS);
+    EXPECT_TRUE(mismatchUuids.empty());
+    EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus("ff02::1", kAddressTypeIpv6, mismatchUuids), OT_ERROR_INVALID_ARGS);
+    EXPECT_TRUE(mismatchUuids.empty());
+
+    action.Update();
+    ASSERT_EQ(action.GetStatus(), actions::kActionStatusCompleted);
+
+    cJSON *actionJson = cJSON_Parse(action.ToJsonApiItem({}).c_str());
+    ASSERT_NE(actionJson, nullptr);
+    cJSON *relationships = cJSON_GetObjectItemCaseSensitive(actionJson, "relationships");
+    cJSON *result = (relationships != nullptr) ? cJSON_GetObjectItemCaseSensitive(relationships, "result") : nullptr;
+    cJSON *data   = (result != nullptr) ? cJSON_GetObjectItemCaseSensitive(result, "data") : nullptr;
+    ASSERT_TRUE(cJSON_IsArray(data));
+    ASSERT_EQ(cJSON_GetArraySize(data), 3);
+
+    const std::vector<std::string> expectedOrder = {"1111111111111101", "2222222222222202", "3333333333333303"};
+    for (int i = 0; i < 3; ++i)
+    {
+        cJSON *entry  = cJSON_GetArrayItem(data, i);
+        cJSON *itemId = cJSON_GetObjectItemCaseSensitive(entry, "id");
+        ASSERT_TRUE(cJSON_IsString(itemId));
+        BasicDiagnostics *diagItem = mServices->GetDiagnosticsCollection().GetItem(itemId->valuestring);
+        ASSERT_NE(diagItem, nullptr);
+
+        cJSON *diagJson    = cJSON_Parse(diagItem->ToJsonApiItem({}).c_str());
+        cJSON *diagAttrs   = cJSON_GetObjectItemCaseSensitive(diagJson, "attributes");
+        cJSON *diagExtAddr = cJSON_GetObjectItemCaseSensitive(diagAttrs, "extAddress");
+        ASSERT_TRUE(cJSON_IsString(diagExtAddr));
+        EXPECT_EQ(StringUtils::ToLowercase(diagExtAddr->valuestring), expectedOrder[static_cast<size_t>(i)]);
+        cJSON_Delete(diagJson);
+    }
+
+    cJSON_Delete(actionJson);
+    cJSON_Delete(req);
+
+    // Reverse mode mismatch check: multicast destination string must not read back a unicast request.
+    const auto now = std::chrono::steady_clock::now();
+    GetDiagSet().clear();
+    SetWaitingSingleRequestState(Seconds(5), now);
+    otIp6Address peer1   = makeRlocAddr(0x0400);
+    GetDiagSet()[0x0400] = MakeDiagInfo(0x0400, ext1, &peer1, {peer1}, now);
+    SetFinishedState();
+    EXPECT_EQ(GetDiagHandler().GetDiagnosticsStatus("ff03::1", kAddressTypeIpv6, mismatchUuids), OT_ERROR_INVALID_ARGS);
+    EXPECT_TRUE(mismatchUuids.empty());
+    GetDiagHandler().StopDiagnosticsRequest();
+
+    // Queued multicast action whose timeout already elapsed while pending must stop instead of completing with [].
+    {
+        cJSON      *zeroReq = BuildNetworkDiagnosticActionRequest("ff03::1", "ipv6", /* aTimeoutSec */ 0);
+        std::string zeroId;
+        ASSERT_EQ(mServices->GetActionsList().CreateAction(zeroReq, zeroId), OT_ERROR_NONE);
+        cJSON_Delete(zeroReq);
+
+        actions::BasicActions *zeroAction = mServices->GetActionsList().GetItem(zeroId);
+        ASSERT_NE(zeroAction, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        mServices->GetActionsList().UpdateAllActions();
+        EXPECT_EQ(zeroAction->GetStatus(), actions::kActionStatusStopped);
+
+        cJSON *zeroJson = cJSON_Parse(zeroAction->ToJsonApiItem({}).c_str());
+        ASSERT_NE(zeroJson, nullptr);
+        EXPECT_EQ(cJSON_GetObjectItemCaseSensitive(zeroJson, "relationships"), nullptr);
+        cJSON_Delete(zeroJson);
+    }
+
+    // Active multicast action whose IsBeyondTimeout() fires before NetworkDiagHandler::Process() still completes.
+    {
+        cJSON *raceReq = BuildNetworkDiagnosticActionRequest("ff03::1", "ipv6", /* aTimeoutSec */ 1);
+        ASSERT_NE(raceReq, nullptr);
+        cJSON                     *raceAttrs = cJSON_GetObjectItemCaseSensitive(raceReq, "attributes");
+        actions::NetworkDiagnostic raceAction(*raceAttrs, *mServices);
+
+        raceAction.Update();
+        ASSERT_EQ(raceAction.GetStatus(), actions::kActionStatusActive);
+
+        while (!raceAction.IsBeyondTimeout())
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+
+        // Call OnTimeout() directly without a preceding ProcessDiagHandler() to exercise the timeout-race guard.
+        raceAction.OnTimeout();
+        EXPECT_EQ(raceAction.GetStatus(), actions::kActionStatusCompleted);
+        cJSON_Delete(raceReq);
+    }
+
+    // Multi-part DIAG_GET.ans continuations without SHORT_ADDRESS merge into the same responder entry
+    // (via RLOC peer recovery for Realm-Local multicast and Answer 0 mPeerAddr matching for Link-Local multicast).
+    {
+        auto makeVersionMessage = [&](uint16_t aVersion) {
+            uint8_t payload[4] = {
+                OT_NETWORK_DIAGNOSTIC_TLV_VERSION,
+                2,
+                static_cast<uint8_t>(aVersion >> 8),
+                static_cast<uint8_t>(aVersion & 0xff),
+            };
+            otMessage *msg = otIp6NewMessage(GetInstance(), nullptr);
+            EXPECT_NE(msg, nullptr);
+            EXPECT_EQ(otMessageAppend(msg, payload, sizeof(payload)), OT_ERROR_NONE);
+            return msg;
+        };
+
+        cJSON *mpReq = BuildNetworkDiagnosticActionRequest("ff03::1", "ipv6", /* aTimeoutSec */ 5, {"threadVersion"});
+        ASSERT_NE(mpReq, nullptr);
+        cJSON                     *mpAttrs = cJSON_GetObjectItemCaseSensitive(mpReq, "attributes");
+        actions::NetworkDiagnostic mpAction(*mpAttrs, *mServices);
+
+        mpAction.Update();
+        ASSERT_EQ(mpAction.GetStatus(), actions::kActionStatusActive);
+        GetDiagSet().clear();
+
+        // Responder 1 (RLOC 0x0400): continuation arrives before Answer 0 -> correlated by RLOC peer address.
+        otMessageInfo rlocInfo = {};
+        rlocInfo.mPeerAddr     = makeRlocAddr(0x0400);
+        otMessage *verMsg1     = makeVersionMessage(4);
+        otMessage *baseMsg1    = makeDiagMessage(0x0400, ext1);
+        InvokeDiagnosticResponseHandler(OT_ERROR_NONE, verMsg1, &rlocInfo);
+        InvokeDiagnosticResponseHandler(OT_ERROR_NONE, baseMsg1, &rlocInfo);
+        otMessageFree(verMsg1);
+        otMessageFree(baseMsg1);
+
+        // Responder 2 (RLOC 0x0800): Link-Local peer -> Answer 0 records mPeerAddr, Answer 1 matches mPeerAddr.
+        otMessageInfo llInfo = {};
+        ASSERT_EQ(otIp6AddressFromString("fe80::2", &llInfo.mPeerAddr), OT_ERROR_NONE);
+        otMessage *baseMsg2 = makeDiagMessage(0x0800, ext2);
+        otMessage *verMsg2  = makeVersionMessage(5);
+        InvokeDiagnosticResponseHandler(OT_ERROR_NONE, baseMsg2, &llInfo);
+        InvokeDiagnosticResponseHandler(OT_ERROR_NONE, verMsg2, &llInfo);
+        otMessageFree(baseMsg2);
+        otMessageFree(verMsg2);
+
+        SetRequestTimeout(std::chrono::steady_clock::now() - std::chrono::seconds(1));
+        ProcessDiagHandler();
+        mpAction.Update();
+        ASSERT_EQ(mpAction.GetStatus(), actions::kActionStatusCompleted);
+
+        cJSON *mpJson = cJSON_Parse(mpAction.ToJsonApiItem({}).c_str());
+        ASSERT_NE(mpJson, nullptr);
+        cJSON *mpRel    = cJSON_GetObjectItemCaseSensitive(mpJson, "relationships");
+        cJSON *mpResult = (mpRel != nullptr) ? cJSON_GetObjectItemCaseSensitive(mpRel, "result") : nullptr;
+        cJSON *mpData   = (mpResult != nullptr) ? cJSON_GetObjectItemCaseSensitive(mpResult, "data") : nullptr;
+        ASSERT_TRUE(cJSON_IsArray(mpData));
+        ASSERT_EQ(cJSON_GetArraySize(mpData), 2);
+
+        const std::vector<std::pair<std::string, int>> expectedMultiPart = {
+            {"1111111111111101", 4},
+            {"2222222222222202", 5},
+        };
+        for (int i = 0; i < 2; ++i)
+        {
+            cJSON *entry  = cJSON_GetArrayItem(mpData, i);
+            cJSON *itemId = cJSON_GetObjectItemCaseSensitive(entry, "id");
+            ASSERT_TRUE(cJSON_IsString(itemId));
+            BasicDiagnostics *diagItem = mServices->GetDiagnosticsCollection().GetItem(itemId->valuestring);
+            ASSERT_NE(diagItem, nullptr);
+
+            cJSON *diagJson = cJSON_Parse(diagItem->ToJsonApiItem({}).c_str());
+            cJSON *attrs    = cJSON_GetObjectItemCaseSensitive(diagJson, "attributes");
+            cJSON *extItem  = cJSON_GetObjectItemCaseSensitive(attrs, "extAddress");
+            cJSON *verItem  = cJSON_GetObjectItemCaseSensitive(attrs, "threadVersion");
+            ASSERT_TRUE(cJSON_IsString(extItem));
+            ASSERT_TRUE(cJSON_IsNumber(verItem));
+            EXPECT_EQ(StringUtils::ToLowercase(extItem->valuestring), expectedMultiPart[static_cast<size_t>(i)].first);
+            EXPECT_EQ(verItem->valueint, expectedMultiPart[static_cast<size_t>(i)].second);
+            cJSON_Delete(diagJson);
+        }
+
+        cJSON_Delete(mpJson);
+        cJSON_Delete(mpReq);
     }
 }
 

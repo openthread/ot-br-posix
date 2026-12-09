@@ -193,6 +193,7 @@ NetworkDiagHandler::NetworkDiagHandler(Services &aServices, otInstance *aInstanc
     , mRequestState{RequestState::kIdle}
     , mIp6address{}
     , mIsDiscoveryRequest{false}
+    , mIsMulticastRequest{false}
     , mDiagReqTlvs{}
     , mDiagReqTlvsCount{0}
     , mDiagReqTlvsOmitableCount{0}
@@ -211,6 +212,11 @@ bool NetworkDiagHandler::IsDiagContentIncomplete(const std::vector<otNetworkDiag
 void NetworkDiagHandler::IsDiagSetComplete(bool &complete)
 {
     complete = true;
+    if (mIsMulticastRequest)
+    {
+        complete = false;
+        ExitNow();
+    }
     if (mIsDiscoveryRequest)
     {
         VerifyOrExit(mDiagSet.size() >= mRouterNeighbors.size(), complete = false);
@@ -234,21 +240,35 @@ otError NetworkDiagHandler::StartDiagnosticsRequest(const otIp6Address &aDestina
                                                     size_t              aTlvCount,
                                                     const Seconds       aTimeout)
 {
+    return StartDiagnosticsRequest(aDestination, aTlvList, aTlvCount, steady_clock::now() + aTimeout);
+}
+
+otError NetworkDiagHandler::StartDiagnosticsRequest(const otIp6Address      &aDestination,
+                                                    const uint8_t           *aTlvList,
+                                                    size_t                   aTlvCount,
+                                                    steady_clock::time_point aDeadline)
+{
     otError error            = OT_ERROR_NONE;
     bool    rlocRequested    = false;
     bool    extAddrRequested = false;
+    bool    isMulticast      = IsMulticast(aDestination);
 
     // we only run a single diagnostic request or query simultaneously
     VerifyOrExit(mRequestState == RequestState::kIdle, error = OT_ERROR_ALREADY);
+    if (isMulticast)
+    {
+        VerifyOrExit(IsTmfMulticast(aDestination), error = OT_ERROR_INVALID_ARGS);
+    }
     mRequestState = RequestState::kWaiting;
 
     mIsDiscoveryRequest = false;
-    mResultUuid         = "";
-    mRetries            = 0;
-    mMaxRetries         = kDiagMaxRetries;
-    mRequestStartTime   = steady_clock::now();
-    mMaxAge             = mRequestStartTime - milliseconds(kDiagMaxAge);
-    mTimeout            = mRequestStartTime + aTimeout;
+    mIsMulticastRequest = isMulticast;
+    mResultUuids.clear();
+    mRetries          = 0;
+    mMaxRetries       = isMulticast ? 0 : kDiagMaxRetries;
+    mRequestStartTime = steady_clock::now();
+    mMaxAge           = mRequestStartTime - milliseconds(kDiagMaxAge);
+    mTimeout          = aDeadline;
 
     mDiagReqTlvsCount         = 0;
     mDiagReqTlvsOmitableCount = 0;
@@ -275,6 +295,7 @@ otError NetworkDiagHandler::StartDiagnosticsRequest(const otIp6Address &aDestina
         }
         else
         {
+            VerifyOrExit(!isMulticast, error = OT_ERROR_INVALID_ARGS);
             VerifyOrExit(mDiagQueryTlvsCount < DiagnosticTypes::kMaxQueryCount, error = OT_ERROR_PARSE);
             mDiagQueryTlvs[mDiagQueryTlvsCount++] = aTlvList[i];
         }
@@ -290,6 +311,9 @@ otError NetworkDiagHandler::StartDiagnosticsRequest(const otIp6Address &aDestina
         VerifyOrExit(mDiagReqTlvsCount < DiagnosticTypes::kMaxTotalCount, error = OT_ERROR_PARSE);
         mDiagReqTlvs[mDiagReqTlvsCount++] = OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS;
     }
+
+    // Keep EXT_ADDRESS (0) and SHORT_ADDRESS (1) first so multi-part DIAG_GET.ans Answer 0 carries keyRloc.
+    std::sort(mDiagReqTlvs, mDiagReqTlvs + mDiagReqTlvsCount);
 
     memcpy(&mIp6address, &aDestination, sizeof(otIp6Address));
 
@@ -318,6 +342,7 @@ exit:
         otbrLogWarning("%s:%d - %s - %s.", __FILE__, __LINE__, __func__, otThreadErrorToString(error));
         mRequestState          = RequestState::kIdle;
         mDiagQueryRequestState = RequestState::kIdle;
+        mIsMulticastRequest    = false;
     }
     return error;
 }
@@ -351,13 +376,14 @@ otError NetworkDiagHandler::GetDiscoveryStatus(uint32_t &aDeviceCount)
     return error;
 }
 
-otError NetworkDiagHandler::GetDiagnosticsStatus(const char  *aAddressString,
-                                                 AddressType  aType,
-                                                 std::string &aResultsUuid) // TODO: add parameter for diagnostic types
+otError NetworkDiagHandler::GetDiagnosticsStatus(
+    const char               *aAddressString,
+    AddressType               aType,
+    std::vector<std::string> &aResultsUuids) // TODO: add parameter for diagnostic types
 {
     otError error = OT_ERROR_NONE;
 
-    aResultsUuid.clear();
+    aResultsUuids.clear();
 
     switch (mRequestState)
     {
@@ -376,8 +402,11 @@ otError NetworkDiagHandler::GetDiagnosticsStatus(const char  *aAddressString,
 
     case RequestState::kDone:
         SuccessOrExit(error = FillDiagnosticCollection(aAddressString, aType));
-        VerifyOrExit(!mResultUuid.empty(), error = OT_ERROR_NOT_FOUND);
-        aResultsUuid = mResultUuid;
+        if (!mIsMulticastRequest)
+        {
+            VerifyOrExit(!mResultUuids.empty(), error = OT_ERROR_NOT_FOUND);
+        }
+        aResultsUuids = mResultUuids;
         break;
     }
 
@@ -390,6 +419,22 @@ void NetworkDiagHandler::StopDiagnosticsRequest(void)
     otMeshDiagCancel(mInstance);
     mRequestState          = RequestState::kIdle;
     mDiagQueryRequestState = RequestState::kIdle;
+    mIsMulticastRequest    = false;
+}
+
+void NetworkDiagHandler::Update(MainloopContext &aMainloop)
+{
+    if (mRequestState == RequestState::kWaiting || mRequestState == RequestState::kPending)
+    {
+        auto now       = steady_clock::now();
+        auto remaining = (mTimeout > now) ? duration_cast<Microseconds>(mTimeout - now) : Microseconds::zero();
+        auto timeout   = FromTimeval<Microseconds>(aMainloop.mTimeout);
+
+        if (remaining < timeout)
+        {
+            aMainloop.mTimeout = ToTimeval(remaining);
+        }
+    }
 }
 
 void NetworkDiagHandler::Clear(void)
@@ -427,6 +472,7 @@ otError NetworkDiagHandler::HandleNetworkDiscoveryRequest(uint32_t aTimeout, uin
 
     mRequestState       = RequestState::kWaiting;
     mIsDiscoveryRequest = true;
+    mIsMulticastRequest = false;
     otbrLogWarning("%s:%d - %s - changed to state %d.", __FILE__, __LINE__, __func__, mRequestState);
 
     mTimeout = steady_clock::now() +
@@ -629,9 +675,9 @@ exit:
         {
             // Transition to idle must only happen if there are no actions
             // wanting to read back our results
-            if (mIsDiscoveryRequest)
+            if (mIsDiscoveryRequest || mIsMulticastRequest)
             {
-                // FillDeviceCollection(); // called later when read back results
+                // FillDeviceCollection() or FillDiagnosticCollection() is called later when reading back results
                 mRequestState          = RequestState::kDone;
                 mDiagQueryRequestState = RequestState::kDone;
             }
@@ -859,7 +905,7 @@ void NetworkDiagHandler::UpdateDiag(uint16_t aKey, std::vector<otNetworkDiagTlv>
             }
         }
     }
-    if (it == mDiagSet.end())
+    if (it == mDiagSet.end() && !mIsMulticastRequest)
     {
         // we have a single unicast request and may want to also get DiagQuery TLVs
         AddSingleRloc16LookUp(aKey);
@@ -935,8 +981,27 @@ void NetworkDiagHandler::DiagnosticResponseHandler(otError              aError,
         }
         diagSet.push_back(diagTlv);
     }
+    if (keyRloc == 0xfffe && mIsMulticastRequest && aMessageInfo != nullptr)
+    {
+        const otMeshLocalPrefix *mlPrefix = (mInstance != nullptr) ? otThreadGetMeshLocalPrefix(mInstance) : nullptr;
+
+        // Multi-part DIAG_GET.ans continuations omit SHORT_ADDRESS; recover keyRloc from RLOC or Answer 0 peer address.
+        if (mlPrefix == nullptr || !IsMeshLocalRloc(aMessageInfo->mPeerAddr, *mlPrefix, keyRloc))
+        {
+            for (const auto &entry : mDiagSet)
+            {
+                if (!isOtIp6AddrEmpty(entry.second.mPeerAddr) &&
+                    otIp6IsAddressEqual(&entry.second.mPeerAddr, &aMessageInfo->mPeerAddr))
+                {
+                    keyRloc = entry.first;
+                    break;
+                }
+            }
+        }
+    }
+
     VerifyOrExit(keyRloc != 0xfffe, aError = OT_ERROR_FAILED);
-    if (!mIsDiscoveryRequest)
+    if (!mIsDiscoveryRequest && !mIsMulticastRequest)
     {
         VerifyOrExit(aMessageInfo != nullptr, aError = OT_ERROR_INVALID_ARGS);
         // Require a full 128-bit match so link-local and Mesh-Local addresses sharing an IID cannot cross-match.
@@ -1590,9 +1655,11 @@ otError NetworkDiagHandler::FillDiagnosticCollection(const char *aAddressString,
     otIp6InterfaceIdentifier mlEidIid      = {{{0}}};
     otIp6Address             targetIp6Addr = {{{0}}};
     uint16_t                 rloc16        = 0xfffe;
+    bool                     isMulticast   = false;
     const otExtAddress      *thisExtAddr;
+    std::vector<uint16_t>    diagKeys;
 
-    mResultUuid.clear();
+    mResultUuids.clear();
     VerifyOrExit(aAddressString != nullptr, error = OT_ERROR_PARSE);
 
     switch (aType)
@@ -1612,21 +1679,38 @@ otError NetworkDiagHandler::FillDiagnosticCollection(const char *aAddressString,
         break;
 
     case kAddressTypeIpv6:
-        VerifyOrExit(ParseUnicastIp6Address(aAddressString, targetIp6Addr) == OT_ERROR_NONE, error = OT_ERROR_PARSE);
+        VerifyOrExit(ParseIp6Address(aAddressString, targetIp6Addr, /* aAllowMulticast */ true) == OT_ERROR_NONE,
+                     error = OT_ERROR_PARSE);
+        isMulticast = IsMulticast(targetIp6Addr);
+        if (isMulticast)
+        {
+            VerifyOrExit(IsTmfMulticast(targetIp6Addr), error = OT_ERROR_INVALID_ARGS);
+        }
         break;
 
     default:
         ExitNow(error = OT_ERROR_INVALID_ARGS);
     }
 
+    VerifyOrExit(isMulticast == mIsMulticastRequest, error = OT_ERROR_INVALID_ARGS);
+    VerifyOrExit(!isMulticast || otIp6IsAddressEqual(&targetIp6Addr, &mIp6address), error = OT_ERROR_INVALID_ARGS);
+
     if (mDiagSet.empty())
     {
         otbrLogWarning("%s:%d error : Diag set is empty", __FILE__, __LINE__);
     }
 
-    for (auto &diag : mDiagSet)
+    diagKeys.reserve(mDiagSet.size());
+    for (const auto &entry : mDiagSet)
     {
-        bool match = false;
+        diagKeys.push_back(entry.first);
+    }
+    std::sort(diagKeys.begin(), diagKeys.end());
+
+    for (uint16_t key : diagKeys)
+    {
+        const auto &diag  = *mDiagSet.find(key);
+        bool        match = false;
 
         if (diag.second.mDiagContent.empty())
         {
@@ -1717,7 +1801,12 @@ otError NetworkDiagHandler::FillDiagnosticCollection(const char *aAddressString,
             break;
 
         case kAddressTypeIpv6:
-            if (!isOtIp6AddrEmpty(diag.second.mPeerAddr) && otIp6IsAddressEqual(&diag.second.mPeerAddr, &targetIp6Addr))
+            if (isMulticast)
+            {
+                match = true;
+            }
+            else if (!isOtIp6AddrEmpty(diag.second.mPeerAddr) &&
+                     otIp6IsAddressEqual(&diag.second.mPeerAddr, &targetIp6Addr))
             {
                 match = true;
             }
@@ -1808,15 +1897,7 @@ otError NetworkDiagHandler::FillDiagnosticCollection(const char *aAddressString,
             }
         }
 
-        // keep a reference to the Uuid of the device
-        if (!mResultUuid.empty())
-        {
-            // this is a workaround to keep the Uuid of multiple response items which should not
-            // happen when we have a 1-1 mapping of request-response with unicast requests
-            // and destination a single device only identified by its extAddr
-            mResultUuid += ",";
-        }
-        mResultUuid += deviceDiag->mUuid.ToString();
+        mResultUuids.push_back(deviceDiag->mUuid.ToString());
         // store diagnostic item in the collection
         mServices.GetDiagnosticsCollection().AddItem(std::move(deviceDiag));
     }
