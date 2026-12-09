@@ -67,6 +67,11 @@ const char *otSysGetInfraNetifName(void)
     return nullptr;
 }
 
+uint32_t otSysGetInfraNetifIndex(void)
+{
+    return 1;
+}
+
 bool otPlatDnsIsUpstreamQueryAvailable(otInstance *aInstance)
 {
     OT_UNUSED_VARIABLE(aInstance);

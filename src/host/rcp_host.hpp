@@ -289,6 +289,7 @@ private:
 
     otError SetOtbrAndOtLogLevel(otbrLogLevel aLevel);
 
+    void CaptureInstanceSettings(void);
     void ReapplyInstanceSettings(void);
 
     static int OutputCallback(void *aContext, const char *aFormat, va_list aArguments)
@@ -342,6 +343,34 @@ private:
 #ifndef OTBR_PRODUCT_NAME
     bool        mIsVendorModelSet = false;
     std::string mVendorModel;
+#endif
+
+    // Settings applied to the OpenThread instance without going through this class (e.g. through the CLI or
+    // D-Bus). `Reset()` reads them from the instance it replaces (see `CaptureInstanceSettings()`), and `Init()`
+    // applies them to the new one (see `ReapplyInstanceSettings()`).
+    bool mAreInstanceSettingsCaptured = false;
+#if OTBR_ENABLE_NAT64
+    bool mIsNat64Enabled = false;
+#endif
+#if OTBR_ENABLE_DNS_UPSTREAM_QUERY
+    bool mIsDnsUpstreamQueryEnabled = false;
+#endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    bool mIsDhcp6PdEnabled = false;
+#endif
+#if OTBR_ENABLE_TREL
+    bool mIsTrelEnabled = false;
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    bool mIsLinkMetricsManagerEnabled = false;
+#endif
+    bool   mIsTransmitPowerValid = false; // Whether the transmit power could be read from the radio.
+    int8_t mTransmitPower        = 0;     // In dBm.
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+    bool        mIsMdnsEnabled          = false;
+    bool        mIsMdnsAutoEnableMode   = false; // Whether the mDNS module follows the infrastructure interface.
+    bool        mIsMdnsLocalHostNameSet = false; // Set explicitly, not generated from the extended address.
+    std::string mMdnsLocalHostName;
 #endif
 };
 
