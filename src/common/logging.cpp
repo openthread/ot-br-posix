@@ -192,7 +192,7 @@ void otbrLog(otbrLogLevel aLevel, const char *aLogTag, const char *aFormat, ...)
             __android_log_print(ConvertToAndroidLogPriority(aLevel), LOG_TAG, "%s%s: %s", sLevelString[aLevel],
                                 GetPrefix(aLogTag), buffer);
 #else
-            syslog(static_cast<int>(aLevel), "%s%s: %s", sLevelString[aLevel], GetPrefix(aLogTag), buffer);
+            syslog(static_cast<int>(aLevel), "%s: %s", GetPrefix(aLogTag), buffer);
 #endif
         }
     }
