@@ -345,6 +345,9 @@ private:
 #if OTBR_ENABLE_VENDOR_SERVER
     std::shared_ptr<vendor::VendorServer> mVendorServer;
 #endif
+#if OTBR_ENABLE_OPENWRT || OTBR_ENABLE_REST_SERVER
+    bool mAreRcpServersInitialized = false;
+#endif
 
     static std::atomic_bool sShouldTerminate;
     static std::atomic_bool sIsPseudoReset;

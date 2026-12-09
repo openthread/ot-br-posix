@@ -79,6 +79,11 @@ public:
      */
     void Init(void);
 
+    /**
+     * This method deinitializes the Backbone agent.
+     */
+    void Deinit(void);
+
 private:
     void OnBecomePrimary(void);
     void OnResignPrimary(void);
