@@ -79,6 +79,10 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 22
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 360
       run: tests/scripts/bootstrap.sh
     - name: Run
       run: script/test build check
@@ -103,6 +107,10 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 22
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 360
       run: tests/scripts/bootstrap.sh
     - name: Run
       run: script/test build check
@@ -128,6 +136,10 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 22
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 360
       run: tests/scripts/bootstrap.sh
     # Build only: this compiles nftables_impl.cpp, which no other job does.
     - name: Build
@@ -150,6 +162,10 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 22
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 360
       run: tests/scripts/bootstrap.sh
     - name: Run
       run: tests/scripts/check-scripts
@@ -168,6 +184,8 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 12
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       run: tests/scripts/bootstrap.sh
     - name: Run
       run: tests/scripts/check-scan-build
@@ -182,6 +200,8 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 12
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       run: |
         tests/scripts/bootstrap.sh
         sudo env PIP_BREAK_SYSTEM_PACKAGES=1 pip3 install -U scikit-build
@@ -198,11 +218,19 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 22
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 360
       run: tests/scripts/bootstrap.sh
+    - name: Bootstrap OTBR
+      timeout-minutes: 18
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 300
+      run: script/bootstrap
     - name: Build
-      run: |
-        script/bootstrap
-        script/test build
+      run: script/test build
     - name: Run
       run: |
         script/test simulation

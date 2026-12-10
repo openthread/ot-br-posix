@@ -52,6 +52,8 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 12
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       env:
         BUILD_TARGET: "openwrt-check"
       run: tests/scripts/bootstrap.sh

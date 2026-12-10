@@ -57,22 +57,32 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 22
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       env:
         BUILD_TARGET: "meshcop"
         OTBR_MDNS: ${{ matrix.mdns }}
+        OT_RETRY_TIMEOUT: 360
       run: tests/scripts/bootstrap.sh
+    - name: Bootstrap OTBR
+      timeout-minutes: 18
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OTBR_MDNS: ${{ matrix.mdns }}
+        OT_RETRY_TIMEOUT: 300
+      run: script/bootstrap
     - name: Build
       env:
         OTBR_MDNS: ${{ matrix.mdns }}
         OTBR_COVERAGE: 1
-      run: |
-        script/bootstrap
-        script/test build
+      run: script/test build
     - name: Setup Node.js
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: '24'
     - name: Install Bruno CLI
+      timeout-minutes: 12
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       # zizmor: ignore[adhoc-packages]
       run: npm install -g @usebruno/cli@4.0.0
     - name: mDNS service
