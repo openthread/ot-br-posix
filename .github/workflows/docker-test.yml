@@ -61,7 +61,7 @@ jobs:
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
     - name: Bootstrap
       timeout-minutes: 25
-      shell: bash ./script/retry {0}
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       env:
         MDNS_FLAG: ${{ matrix.mdns }}
       run: |
