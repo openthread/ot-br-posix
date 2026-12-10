@@ -637,4 +637,98 @@ TEST_F(DnssdTest, TestAddressResolversOfTwoInfraIfsHaveTheirOwnSubscriptionAndRe
     ProcessMainloop();
 }
 
+TEST_F(DnssdTest, TestDeinitClearsStateAndAllowsCleanRestart)
+{
+    constexpr uint32_t kInfraIfIndex = 1;
+
+    otbr::DnssdPlatform::Browser                                   browser1;
+    otbr::DnssdPlatform::Browser                                   browser2;
+    otbr::DnssdPlatform::AddressResolver                           resolver;
+    otbr::Mdns::Publisher::DiscoveredInstanceInfo                  discoveredInstanceInfo;
+    otbr::Mdns::Publisher::DiscoveredHostInfo                      discoveredHostInfo;
+    const char                                                    *serviceType1 = "_plant._tcp";
+    const char                                                    *serviceType2 = "_pending._tcp";
+    const char                                                    *hostName     = "Eternal";
+    MockFunction<void(otPlatDnssdState)>                           mockStateCallback;
+    MockFunction<void(const otbr::DnssdPlatform::BrowseResult &)>  oldBrowseCallback;
+    MockFunction<void(const otbr::DnssdPlatform::BrowseResult &)>  newBrowseCallback;
+    MockFunction<void(const otbr::DnssdPlatform::AddressResult &)> oldAddressCallback;
+
+    browser1.mServiceType  = serviceType1;
+    browser1.mSubTypeLabel = nullptr;
+    browser1.mInfraIfIndex = kInfraIfIndex;
+    browser1.mCallback     = nullptr;
+
+    browser2              = browser1;
+    browser2.mServiceType = serviceType2;
+
+    resolver.mHostName     = hostName;
+    resolver.mInfraIfIndex = kInfraIfIndex;
+    resolver.mCallback     = nullptr;
+
+    mDnssdPlatform->SetDnssdStateChangedCallback(mockStateCallback.AsStdFunction());
+    EXPECT_EQ(mDnssdPlatform->GetState(), OT_PLAT_DNSSD_READY);
+
+    EXPECT_CALL(*mPublisher, SubscribeService(StrEq(serviceType1), StrEq(""), kInfraIfIndex)).Times(1);
+    EXPECT_CALL(*mPublisher, SubscribeHost(StrEq(hostName), kInfraIfIndex)).Times(1);
+    mDnssdPlatform->StartServiceBrowser(
+        browser1, std::make_unique<otbr::DnssdPlatform::StdBrowseCallback>(oldBrowseCallback.AsStdFunction(), 1));
+    mDnssdPlatform->StartIp6AddressResolver(
+        resolver, std::make_unique<otbr::DnssdPlatform::StdAddressCallback>(oldAddressCallback.AsStdFunction(), 2));
+    ProcessMainloop();
+    Mock::VerifyAndClearExpectations(mPublisher.get());
+
+    // Queue a pending subscription update task before Deinit() to verify it is canceled.
+    mDnssdPlatform->StartServiceBrowser(
+        browser2, std::make_unique<otbr::DnssdPlatform::StdBrowseCallback>(oldBrowseCallback.AsStdFunction(), 3));
+
+    EXPECT_CALL(mockStateCallback, Call(OT_PLAT_DNSSD_STOPPED)).Times(1);
+    EXPECT_CALL(*mPublisher, SubscribeService(_, _, _)).Times(0);
+    EXPECT_CALL(*mPublisher, UnsubscribeService(_, _, _)).Times(0);
+    EXPECT_CALL(*mPublisher, SubscribeHost(_, _)).Times(0);
+    EXPECT_CALL(*mPublisher, UnsubscribeHost(_, _)).Times(0);
+
+    mDnssdPlatform->Deinit();
+    EXPECT_EQ(mDnssdPlatform->GetState(), OT_PLAT_DNSSD_STOPPED);
+    ProcessMainloop();
+    Mock::VerifyAndClearExpectations(&mockStateCallback);
+    Mock::VerifyAndClearExpectations(mPublisher.get());
+
+    // Restarting after Deinit() should not invoke the cleared state or discovery callbacks.
+    EXPECT_CALL(mockStateCallback, Call(_)).Times(0);
+    EXPECT_CALL(oldBrowseCallback, Call(_)).Times(0);
+    EXPECT_CALL(oldAddressCallback, Call(_)).Times(0);
+
+    mStateSubject.UpdateState(otbr::Mdns::Publisher::State::kReady);
+    mDnssdPlatform->Start();
+    EXPECT_EQ(mDnssdPlatform->GetState(), OT_PLAT_DNSSD_READY);
+
+    discoveredInstanceInfo.mRemoved    = false;
+    discoveredInstanceInfo.mNetifIndex = kInfraIfIndex;
+    discoveredInstanceInfo.mName       = "ZGMF-X42S #1";
+    discoveredInstanceInfo.mHostName   = "ZGMF-X42S #1._plant._tcp.local.";
+    discoveredInstanceInfo.mTtl        = 10;
+    mPublisher->TestOnServiceResolved(serviceType1, discoveredInstanceInfo);
+
+    discoveredHostInfo.mHostName   = "Eternal.local.";
+    discoveredHostInfo.mNetifIndex = kInfraIfIndex;
+    discoveredHostInfo.mTtl        = 10;
+    discoveredHostInfo.mAddresses  = {otbr::Ip6Address("2002::1")};
+    mPublisher->TestOnHostResolved(hostName, discoveredHostInfo);
+    ProcessMainloop();
+
+    // Re-subscribing to the same service type succeeds because cached subscriptions were cleared.
+    EXPECT_CALL(*mPublisher, SubscribeService(StrEq(serviceType1), StrEq(""), kInfraIfIndex)).Times(1);
+    EXPECT_CALL(newBrowseCallback, Call(_)).Times(1);
+    mDnssdPlatform->StartServiceBrowser(
+        browser1, std::make_unique<otbr::DnssdPlatform::StdBrowseCallback>(newBrowseCallback.AsStdFunction(), 4));
+    ProcessMainloop();
+    mPublisher->TestOnServiceResolved(serviceType1, discoveredInstanceInfo);
+    ProcessMainloop();
+
+    EXPECT_CALL(*mPublisher, UnsubscribeService(StrEq(serviceType1), StrEq(""), kInfraIfIndex)).Times(1);
+    mDnssdPlatform->StopServiceBrowser(browser1, otbr::DnssdPlatform::StdBrowseCallback(nullptr, 4));
+    ProcessMainloop();
+}
+
 #endif // OTBR_ENABLE_DNSSD_PLAT

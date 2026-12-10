@@ -279,4 +279,89 @@ TEST_F(TrelDnssdTest, InitializeOnAMissingNetifRemovesTheSubscription)
     VerifyExpectations();
 }
 
+TEST_F(TrelDnssdTest, IdleStatePreventsSubscribeUntilPublisherReadyAgain)
+{
+    if (!HasNetifs(1))
+    {
+        GTEST_SKIP() << kNoNetifMessage;
+    }
+
+    ExpectNoSubscribeOrUnsubscribe();
+    SetPublisherReady();
+    mTrelDnssd.Initialize(mNetifNames[0]);
+    SetPublisherIdle();
+    mTrelDnssd.StartBrowse();
+    VerifyExpectations();
+
+    ExpectSubscribe(mNetifIndexes[0]);
+    SetPublisherReady();
+    VerifyExpectations();
+
+    ExpectUnsubscribe(mNetifIndexes[0]);
+    mTrelDnssd.StopBrowse();
+    VerifyExpectations();
+}
+
+TEST_F(TrelDnssdTest, DeinitAfterPublisherIdleAllowsCleanReinitializeAndBrowse)
+{
+    if (!HasNetifs(1))
+    {
+        GTEST_SKIP() << kNoNetifMessage;
+    }
+
+    ExpectSubscribe(mNetifIndexes[0]);
+    SetPublisherReady();
+    mTrelDnssd.Initialize(mNetifNames[0]);
+    mTrelDnssd.StartBrowse();
+    VerifyExpectations();
+
+    // Publisher stops before Deinit(), mirroring Application::Deinit() ordering.
+    ExpectNoSubscribeOrUnsubscribe();
+    SetPublisherIdle();
+    mTrelDnssd.Deinit();
+    VerifyExpectations();
+
+    // Re-initializing before publisher is ready again does not assert or subscribe prematurely.
+    ExpectNoSubscribeOrUnsubscribe();
+    mTrelDnssd.Initialize(mNetifNames[0]);
+    mTrelDnssd.StartBrowse();
+    VerifyExpectations();
+
+    ExpectSubscribe(mNetifIndexes[0]);
+    SetPublisherReady();
+    VerifyExpectations();
+
+    ExpectUnsubscribe(mNetifIndexes[0]);
+    mTrelDnssd.StopBrowse();
+    VerifyExpectations();
+}
+
+TEST_F(TrelDnssdTest, DeinitWhilePublisherReadyUnsubscribesAndAllowsReinitialize)
+{
+    if (!HasNetifs(1))
+    {
+        GTEST_SKIP() << kNoNetifMessage;
+    }
+
+    ExpectSubscribe(mNetifIndexes[0]);
+    SetPublisherReady();
+    mTrelDnssd.Initialize(mNetifNames[0]);
+    mTrelDnssd.StartBrowse();
+    VerifyExpectations();
+
+    ExpectUnsubscribe(mNetifIndexes[0]);
+    mTrelDnssd.Deinit();
+    VerifyExpectations();
+
+    ExpectSubscribe(mNetifIndexes[0]);
+    SetPublisherReady();
+    mTrelDnssd.Initialize(mNetifNames[0]);
+    mTrelDnssd.StartBrowse();
+    VerifyExpectations();
+
+    ExpectUnsubscribe(mNetifIndexes[0]);
+    mTrelDnssd.StopBrowse();
+    VerifyExpectations();
+}
+
 #endif // OTBR_ENABLE_TREL_DNSSD
