@@ -27,12 +27,12 @@
  */
 
 #include <atomic>
+#include <future>
 #include <mutex>
 #include <thread>
 
 #include <errno.h>
 #include <gtest/gtest.h>
-#include <unistd.h>
 
 #include "common/task_runner.hpp"
 
@@ -224,9 +224,9 @@ TEST(TaskRunner, TestDelayedTasksOrder)
     std::string      str;
     otbr::TaskRunner taskRunner;
 
-    taskRunner.Post(std::chrono::milliseconds(10), [&]() { str.push_back('a'); });
-    taskRunner.Post(std::chrono::milliseconds(9), [&]() { str.push_back('b'); });
-    taskRunner.Post(std::chrono::milliseconds(10), [&]() { str.push_back('c'); });
+    taskRunner.Post(std::chrono::milliseconds(200), [&]() { str.push_back('a'); });
+    taskRunner.Post(std::chrono::milliseconds(10), [&]() { str.push_back('b'); });
+    taskRunner.Post(std::chrono::milliseconds(200), [&]() { str.push_back('c'); });
 
     while (str.size() < 3)
     {
@@ -255,10 +255,16 @@ TEST(TaskRunner, TestDelayedTasksOrder)
 TEST(TaskRunner, TestCancelDelayedTasks)
 {
     std::string              str;
+    std::promise<void>       tid4Canceled;
+    std::future<void>        tid4CanceledFuture = tid4Canceled.get_future();
     otbr::TaskRunner         taskRunner;
     otbr::TaskRunner::TaskId tid1, tid2, tid3, tid4, tid5;
 
-    tid1 = taskRunner.Post(std::chrono::milliseconds(10), [&]() { str.push_back('a'); });
+    tid1 = taskRunner.Post(std::chrono::milliseconds(10), [&]() {
+        str.push_back('a');
+        taskRunner.Cancel(tid3);
+        EXPECT_EQ(tid4CanceledFuture.wait_for(std::chrono::seconds(5)), std::future_status::ready);
+    });
     tid2 = taskRunner.Post(std::chrono::milliseconds(20), [&]() { str.push_back('b'); });
     tid3 = taskRunner.Post(std::chrono::milliseconds(30), [&]() { str.push_back('c'); });
     tid4 = taskRunner.Post(std::chrono::milliseconds(40), [&]() { str.push_back('d'); });
@@ -272,10 +278,9 @@ TEST(TaskRunner, TestCancelDelayedTasks)
 
     taskRunner.Cancel(tid2);
 
-    taskRunner.Post(std::chrono::milliseconds(10), [&]() { taskRunner.Cancel(tid3); });
     std::thread t([&]() {
-        usleep(20);
         taskRunner.Cancel(tid4);
+        tid4Canceled.set_value();
     });
 
     while (str.size() < 2)
