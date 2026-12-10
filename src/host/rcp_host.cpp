@@ -382,9 +382,11 @@ void RcpHost::Deinit(void)
     mThreadRoleChangedCallbacks.clear();
     mResetHandlers.clear();
 
-    mJoinReceiver              = nullptr;
-    mPendingJoinReceiver       = nullptr;
-    mLeaveReceiver             = nullptr;
+    mJoinReceiver        = nullptr;
+    mPendingJoinReceiver = nullptr;
+    mLeaveReceivers.clear();
+    mIsLeaving                 = false;
+    mLeaveEraseDataset         = false;
     mSetThreadEnabledReceiver  = nullptr;
     mScheduleMigrationReceiver = nullptr;
     mDetachGracefullyCallbacks.clear();
@@ -502,9 +504,12 @@ void RcpHost::Reset(void)
 {
     // A graceful detach requested on the old instance never completes on the new one, so drop
     // its continuations and abort the operations still waiting on the old instance.
-    auto pendingJoinReceiver      = TakeCallback(mPendingJoinReceiver);
-    auto joinReceiver             = TakeCallback(mJoinReceiver);
-    auto leaveReceiver            = TakeCallback(mLeaveReceiver);
+    auto                             pendingJoinReceiver = TakeCallback(mPendingJoinReceiver);
+    auto                             joinReceiver        = TakeCallback(mJoinReceiver);
+    std::vector<AsyncResultReceiver> leaveReceivers;
+    leaveReceivers.swap(mLeaveReceivers);
+    mIsLeaving                    = false;
+    mLeaveEraseDataset            = false;
     auto setThreadEnabledReceiver = TakeCallback(mSetThreadEnabledReceiver);
     auto migrationReceiver        = TakeCallback(mScheduleMigrationReceiver);
 
@@ -529,7 +534,10 @@ void RcpHost::Reset(void)
 
     SafeInvoke(pendingJoinReceiver, OT_ERROR_ABORT, "Aborted by reset");
     SafeInvoke(joinReceiver, OT_ERROR_ABORT, "Aborted by reset");
-    SafeInvoke(leaveReceiver, OT_ERROR_ABORT, "Aborted by reset");
+    for (auto &leaveReceiver : leaveReceivers)
+    {
+        SafeInvoke(leaveReceiver, OT_ERROR_ABORT, "Aborted by reset");
+    }
     SafeInvoke(setThreadEnabledReceiver, OT_ERROR_ABORT, "Aborted by reset");
     SafeInvoke(migrationReceiver, OT_ERROR_ABORT, "Aborted by reset");
 }
@@ -570,9 +578,17 @@ static bool noNeedRejoin(const otOperationalDatasetTlvs &aLhs, const otOperation
     SuccessOrExit(otDatasetParseTlvs(&aRhs, &rhsDataset));
 
     result =
-        (lhsDataset.mChannel == rhsDataset.mChannel) &&
-        (memcmp(lhsDataset.mNetworkKey.m8, rhsDataset.mNetworkKey.m8, sizeof(lhsDataset.mNetworkKey)) == 0) &&
-        (memcmp(lhsDataset.mExtendedPanId.m8, rhsDataset.mExtendedPanId.m8, sizeof(lhsDataset.mExtendedPanId)) == 0);
+        (lhsDataset.mComponents.mIsChannelPresent && rhsDataset.mComponents.mIsChannelPresent &&
+         lhsDataset.mChannel == rhsDataset.mChannel) &&
+        (lhsDataset.mComponents.mIsPanIdPresent && rhsDataset.mComponents.mIsPanIdPresent &&
+         lhsDataset.mPanId == rhsDataset.mPanId) &&
+        (lhsDataset.mComponents.mIsMeshLocalPrefixPresent && rhsDataset.mComponents.mIsMeshLocalPrefixPresent &&
+         memcmp(lhsDataset.mMeshLocalPrefix.m8, rhsDataset.mMeshLocalPrefix.m8, sizeof(lhsDataset.mMeshLocalPrefix)) ==
+             0) &&
+        (lhsDataset.mComponents.mIsNetworkKeyPresent && rhsDataset.mComponents.mIsNetworkKeyPresent &&
+         memcmp(lhsDataset.mNetworkKey.m8, rhsDataset.mNetworkKey.m8, sizeof(lhsDataset.mNetworkKey)) == 0) &&
+        (lhsDataset.mComponents.mIsExtendedPanIdPresent && rhsDataset.mComponents.mIsExtendedPanIdPresent &&
+         memcmp(lhsDataset.mExtendedPanId.m8, rhsDataset.mExtendedPanId.m8, sizeof(lhsDataset.mExtendedPanId)) == 0);
 
 exit:
     return result;
@@ -624,6 +640,13 @@ void RcpHost::Join(const otOperationalDatasetTlvs &aActiveOpDatasetTlvs, const A
         });
         receiveResultHere = false;
         ExitNow();
+    }
+
+    if (error == OT_ERROR_NONE && !noNeedRejoin(aActiveOpDatasetTlvs, curDatasetTlvs))
+    {
+        // Clear any stale persistent info (e.g. a Pending Dataset) from a previous network even
+        // when the device is already disabled.
+        IgnoreError(ConditionalErasePersistentInfo(true));
     }
 
     SuccessOrExit(error    = otDatasetSetActiveTlvs(mInstance, &aActiveOpDatasetTlvs),
@@ -694,25 +717,26 @@ void RcpHost::Leave(bool aEraseDataset, const AsyncResultReceiver &aReceiver)
     // makes otInstanceErasePersistentInfo() fail silently -- the caller is
     // told the dataset was erased when nothing happened. The role reflects
     // what the stack is really doing.
-    if (GetDeviceRole() == OT_DEVICE_ROLE_DISABLED)
+    if (GetDeviceRole() == OT_DEVICE_ROLE_DISABLED && !mIsLeaving)
     {
-        // Keep the state machine in step with the stack: SetThreadEnabled(true)
-        // without an active dataset leaves kStateEnabled while the role stays
-        // disabled, and a Leave through this shortcut would preserve the lie.
-        if (mThreadEnabledState != ThreadEnabledState::kStateDisabled)
-        {
-            UpdateThreadEnabledState(ThreadEnabledState::kStateDisabled);
-        }
+        auto joinReceiver      = TakeCallback(mJoinReceiver);
+        auto migrationReceiver = TakeCallback(mScheduleMigrationReceiver);
+
         error = ConditionalErasePersistentInfo(aEraseDataset);
+        SafeInvoke(joinReceiver, OT_ERROR_ABORT, "Aborted by leave/disable operation");
+        SafeInvoke(migrationReceiver, OT_ERROR_ABORT, "Aborted by leave/disable operation");
         AbortPendingJoin("Aborted by leave/disable operation");
         VerifyOrExit(error == OT_ERROR_NONE, errorMsg = "Failed to erase persistent info");
         ExitNow();
     }
 
-    UpdateThreadEnabledState(ThreadEnabledState::kStateDisabling);
-
-    mLeaveReceiver = aReceiver;
-    ThreadDetachGracefully([aEraseDataset, this] { LeaveAfterDetach(aEraseDataset); });
+    mLeaveReceivers.push_back(aReceiver);
+    mLeaveEraseDataset = mLeaveEraseDataset || aEraseDataset;
+    if (!mIsLeaving)
+    {
+        mIsLeaving = true;
+        ThreadDetachGracefully([this] { LeaveAfterDetach(); });
+    }
     receiveResultHere = false;
 
     // Abort only after this leave is registered, in case the aborted receiver re-enters (e.g. Reset()).
@@ -951,32 +975,31 @@ void RcpHost::ThreadDetachGracefullyCallback(void)
     }
 }
 
-void RcpHost::LeaveAfterDetach(bool aEraseDataset)
+void RcpHost::LeaveAfterDetach(void)
 {
-    otError     error = OT_ERROR_NONE;
+    otError     error        = OT_ERROR_NONE;
+    bool        eraseDataset = mLeaveEraseDataset;
     std::string errorMsg;
 
+    mIsLeaving         = false;
+    mLeaveEraseDataset = false;
+
     // A graceful detach ends in Mle::Stop(): the device role is disabled here, but the
-    // Thread interface is still up and MLE's socket still open. Bring the stack down the
-    // way SetThreadEnabled(false) does, so a Leave ends in the same state a disable does
-    // and kStateDisabled below describes the stack, then erase.
+    // Thread interface is still up and MLE's socket still open. Bring the stack and
+    // interface down cleanly before erasing persistent info, while preserving
+    // mThreadEnabledState (leaving a network does not disable Thread).
     SuccessOrExit(error = otThreadSetEnabled(mInstance, false), errorMsg = "Failed to disable Thread stack");
     SuccessOrExit(error = otIp6SetEnabled(mInstance, false), errorMsg = "Failed to disable Thread interface");
 
-    UpdateThreadEnabledState(ThreadEnabledState::kStateDisabled);
-
-    SuccessOrExit(error = ConditionalErasePersistentInfo(aEraseDataset), errorMsg = "Failed to erase persistent info");
+    SuccessOrExit(error = ConditionalErasePersistentInfo(eraseDataset), errorMsg = "Failed to erase persistent info");
 
 exit:
-    // Leave() moved the state machine to kStateDisabling; leaving it there would answer every
-    // later call with OT_ERROR_BUSY.
-    if (mThreadEnabledState == ThreadEnabledState::kStateDisabling)
+    std::vector<AsyncResultReceiver> receivers;
+    receivers.swap(mLeaveReceivers);
+    for (auto &receiver : receivers)
     {
-        UpdateThreadEnabledState(ThreadEnabledState::kStateDisabled);
+        SafeInvoke(receiver, error, errorMsg);
     }
-
-    auto receiver = TakeCallback(mLeaveReceiver);
-    SafeInvoke(receiver, error, errorMsg);
 }
 
 otError RcpHost::ConditionalErasePersistentInfo(bool aErase)

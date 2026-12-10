@@ -264,7 +264,7 @@ private:
     void        ThreadDetachGracefullyCallback(void);
     otError     ConditionalErasePersistentInfo(bool aErase);
     void        DisableThreadAfterDetach(void);
-    void        LeaveAfterDetach(bool aEraseDataset);
+    void        LeaveAfterDetach(void);
     static void SendMgmtSetCallback(otError aError, void *aContext);
     void        SendMgmtSetCallback(otError aError);
 
@@ -313,7 +313,9 @@ private:
     ThreadEnabledState                            mThreadEnabledState;
     AsyncResultReceiver                           mJoinReceiver;
     AsyncResultReceiver                           mPendingJoinReceiver;
-    AsyncResultReceiver                           mLeaveReceiver;
+    std::vector<AsyncResultReceiver>              mLeaveReceivers;
+    bool                                          mIsLeaving         = false;
+    bool                                          mLeaveEraseDataset = false;
     AsyncResultReceiver                           mSetThreadEnabledReceiver;
     AsyncResultReceiver                           mScheduleMigrationReceiver;
     std::vector<DetachGracefullyCallback>         mDetachGracefullyCallbacks;

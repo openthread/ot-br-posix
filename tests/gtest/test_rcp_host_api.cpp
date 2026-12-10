@@ -292,9 +292,9 @@ TEST(RcpHostApi, StateChangesCorrectlyAfterLeave)
             datasetChangeReceived = true;
             lastDatasetTlvs       = aDatasetTlvs;
         });
-    host.SetThreadEnabled(true, nullptr);
+    host.Join(datasetTlvs, nullptr);
     MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1,
-                         [&host]() { return host.GetDeviceRole() != OT_DEVICE_ROLE_DETACHED; });
+                         [&host]() { return host.GetDeviceRole() == OT_DEVICE_ROLE_LEADER; });
     EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
     host.Leave(/* aEraseDataset */ true, receiver);
     MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&resultReceived]() { return resultReceived; });
@@ -327,21 +327,16 @@ TEST(RcpHostApi, StateChangesCorrectlyAfterLeave)
     EXPECT_EQ(error, OT_ERROR_NOT_FOUND);
 
     // 7. Enable Thread without an active dataset: the role stays disabled while the state
-    // machine says enabled. Leave through the disabled-role shortcut must bring the state
-    // machine back to disabled rather than preserving the stale enabled state -- and a
-    // null receiver must be tolerated, not crash the shortcut's result post.
-    otbr::Host::ThreadEnabledState enabledState = otbr::Host::ThreadEnabledState::kStateDisabled;
+    // machine says enabled. Leave through the disabled-role shortcut must preserve the
+    // enabled state (leaving a network does not disable Thread) -- and a null receiver
+    // must be tolerated, not crash the shortcut's result post.
+    otbr::Host::ThreadEnabledState enabledState = otbr::Host::ThreadEnabledState::kStateEnabled;
     host.AddThreadEnabledStateChangedCallback(
         [&enabledState](otbr::Host::ThreadEnabledState aState) { enabledState = aState; });
-    host.SetThreadEnabled(true, nullptr);
-    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 0,
-                         [&enabledState]() { return enabledState == otbr::Host::ThreadEnabledState::kStateEnabled; });
-    EXPECT_EQ(enabledState, otbr::Host::ThreadEnabledState::kStateEnabled);
     EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DISABLED);
     host.Leave(/* aEraseDataset */ true, /* aReceiver */ nullptr);
-    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 0,
-                         [&enabledState]() { return enabledState == otbr::Host::ThreadEnabledState::kStateDisabled; });
-    EXPECT_EQ(enabledState, otbr::Host::ThreadEnabledState::kStateDisabled);
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 0, []() { return false; });
+    EXPECT_EQ(enabledState, otbr::Host::ThreadEnabledState::kStateEnabled);
 
     host.Deinit();
 }
@@ -1875,3 +1870,241 @@ TEST(RcpHostApi, ResetKeepsVendorInfoClearedWithNull)
     host.Deinit();
 }
 #endif
+
+TEST(RcpHostApi, LeavePreservesThreadEnabledStateAndSupportsConcurrentLeaves)
+{
+    otbr::MainloopContext mainloop;
+    otbr::Host::RcpHost   host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "",
+                               /* aDryRun */ false, /* aEnableAutoAttach */ false, /* aDataPath */ "",
+                               /* aDaemonMode */ 0);
+
+    host.Init();
+
+    otInstance                    *instance     = ot::FakePlatform::CurrentInstance();
+    otbr::Host::ThreadEnabledState enabledState = otbr::Host::ThreadEnabledState::kStateDisabled;
+    host.AddThreadEnabledStateChangedCallback(
+        [&enabledState](otbr::Host::ThreadEnabledState aState) { enabledState = aState; });
+
+    otOperationalDataset     dataset1{};
+    otOperationalDatasetTlvs dataset1Tlvs{};
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset1), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset1, &dataset1Tlvs);
+
+    otOperationalDataset     dataset2{};
+    otOperationalDatasetTlvs dataset2Tlvs{};
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset2), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset2, &dataset2Tlvs);
+
+    bool enableDone = false;
+    host.SetThreadEnabled(true, [&enableDone](otError aError, const std::string &) {
+        EXPECT_EQ(aError, OT_ERROR_NONE);
+        enableDone = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&enableDone]() { return enableDone; });
+    ASSERT_TRUE(enableDone);
+    EXPECT_EQ(enabledState, otbr::Host::ThreadEnabledState::kStateEnabled);
+
+    // 1. Join -> Leave(true) -> Join(dataset2) succeeds without calling SetThreadEnabled(true) again.
+    bool    join1Done  = false;
+    otError join1Error = OT_ERROR_FAILED;
+    host.Join(dataset1Tlvs, [&](otError aError, const std::string &) {
+        join1Error = aError;
+        join1Done  = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&join1Done]() { return join1Done; });
+    ASSERT_TRUE(join1Done);
+    EXPECT_EQ(join1Error, OT_ERROR_NONE);
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
+
+    bool    leave1Done  = false;
+    otError leave1Error = OT_ERROR_FAILED;
+    host.Leave(/* aEraseDataset */ true, [&](otError aError, const std::string &) {
+        leave1Error = aError;
+        leave1Done  = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&leave1Done]() { return leave1Done; });
+    ASSERT_TRUE(leave1Done);
+    EXPECT_EQ(leave1Error, OT_ERROR_NONE);
+    EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DISABLED);
+    EXPECT_EQ(enabledState, otbr::Host::ThreadEnabledState::kStateEnabled);
+
+    bool    join2Done  = false;
+    otError join2Error = OT_ERROR_FAILED;
+    host.Join(dataset2Tlvs, [&](otError aError, const std::string &) {
+        join2Error = aError;
+        join2Done  = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&join2Done]() { return join2Done; });
+    ASSERT_TRUE(join2Done);
+    EXPECT_EQ(join2Error, OT_ERROR_NONE);
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
+
+    // 2. Concurrent Leave(false) + Leave(true) while attached: both receivers succeed, dataset is erased,
+    // and Thread stays enabled.
+    bool    concurrentLeave1Done  = false;
+    otError concurrentLeave1Error = OT_ERROR_FAILED;
+    bool    concurrentLeave2Done  = false;
+    otError concurrentLeave2Error = OT_ERROR_FAILED;
+    host.Leave(/* aEraseDataset */ false, [&](otError aError, const std::string &) {
+        concurrentLeave1Error = aError;
+        concurrentLeave1Done  = true;
+    });
+    host.Leave(/* aEraseDataset */ true, [&](otError aError, const std::string &) {
+        concurrentLeave2Error = aError;
+        concurrentLeave2Done  = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&]() { return concurrentLeave1Done && concurrentLeave2Done; });
+    EXPECT_TRUE(concurrentLeave1Done);
+    EXPECT_EQ(concurrentLeave1Error, OT_ERROR_NONE);
+    EXPECT_TRUE(concurrentLeave2Done);
+    EXPECT_EQ(concurrentLeave2Error, OT_ERROR_NONE);
+    EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DISABLED);
+    EXPECT_EQ(enabledState, otbr::Host::ThreadEnabledState::kStateEnabled);
+
+    otOperationalDataset activeDataset{};
+    EXPECT_EQ(otDatasetGetActive(instance, &activeDataset), OT_ERROR_NOT_FOUND);
+
+    host.Deinit();
+}
+
+TEST(RcpHostApi, JoinRejoinsWhenPanIdOrMeshLocalPrefixDiffers)
+{
+    otbr::MainloopContext mainloop;
+    otbr::Host::RcpHost   host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "",
+                               /* aDryRun */ false, /* aEnableAutoAttach */ false, /* aDataPath */ "",
+                               /* aDaemonMode */ 0);
+
+    host.Init();
+
+    otInstance              *instance = ot::FakePlatform::CurrentInstance();
+    otOperationalDataset     dataset{};
+    otOperationalDatasetTlvs datasetTlvs{};
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset, &datasetTlvs);
+
+    bool enableDone = false;
+    host.SetThreadEnabled(true, [&enableDone](otError, const std::string &) { enableDone = true; });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&enableDone]() { return enableDone; });
+
+    bool joinDone = false;
+    host.Join(datasetTlvs, [&joinDone](otError aError, const std::string &) {
+        EXPECT_EQ(aError, OT_ERROR_NONE);
+        joinDone = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&joinDone]() { return joinDone; });
+    ASSERT_TRUE(joinDone);
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
+
+    // Change only PAN ID (keep Channel, NetworkKey, ExtendedPanId identical).
+    otOperationalDataset     diffPanDataset = dataset;
+    otOperationalDatasetTlvs diffPanTlvs{};
+    diffPanDataset.mPanId = (dataset.mPanId == 0x1234) ? 0x5678 : 0x1234;
+    otDatasetConvertToTlvs(&diffPanDataset, &diffPanTlvs);
+
+    bool        rejoinDone  = false;
+    otError     rejoinError = OT_ERROR_FAILED;
+    std::string rejoinMsg;
+    host.Join(diffPanTlvs, [&](otError aError, const std::string &aMsg) {
+        rejoinError = aError;
+        rejoinMsg   = aMsg;
+        rejoinDone  = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&rejoinDone]() { return rejoinDone; });
+    ASSERT_TRUE(rejoinDone);
+    EXPECT_EQ(rejoinError, OT_ERROR_NONE);
+    EXPECT_STREQ(rejoinMsg.c_str(), "Join succeeded");
+
+    otOperationalDataset activeDataset{};
+    ASSERT_EQ(otDatasetGetActive(instance, &activeDataset), OT_ERROR_NONE);
+    EXPECT_EQ(activeDataset.mPanId, diffPanDataset.mPanId);
+
+    // Change only Mesh-Local Prefix.
+    otOperationalDataset     diffPrefixDataset = diffPanDataset;
+    otOperationalDatasetTlvs diffPrefixTlvs{};
+    diffPrefixDataset.mMeshLocalPrefix.m8[7] ^= 0x01;
+    otDatasetConvertToTlvs(&diffPrefixDataset, &diffPrefixTlvs);
+
+    rejoinDone  = false;
+    rejoinError = OT_ERROR_FAILED;
+    rejoinMsg.clear();
+    host.Join(diffPrefixTlvs, [&](otError aError, const std::string &aMsg) {
+        rejoinError = aError;
+        rejoinMsg   = aMsg;
+        rejoinDone  = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&rejoinDone]() { return rejoinDone; });
+    ASSERT_TRUE(rejoinDone);
+    EXPECT_EQ(rejoinError, OT_ERROR_NONE);
+    EXPECT_STREQ(rejoinMsg.c_str(), "Join succeeded");
+
+    ASSERT_EQ(otDatasetGetActive(instance, &activeDataset), OT_ERROR_NONE);
+    EXPECT_EQ(memcmp(activeDataset.mMeshLocalPrefix.m8, diffPrefixDataset.mMeshLocalPrefix.m8,
+                     sizeof(activeDataset.mMeshLocalPrefix)),
+              0);
+
+    host.Deinit();
+}
+
+TEST(RcpHostApi, JoinWhileDisabledErasesStalePendingDataset)
+{
+    otbr::MainloopContext mainloop;
+    otbr::Host::RcpHost   host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "",
+                               /* aDryRun */ false, /* aEnableAutoAttach */ false, /* aDataPath */ "",
+                               /* aDaemonMode */ 0);
+
+    host.Init();
+
+    otInstance              *instance = ot::FakePlatform::CurrentInstance();
+    otOperationalDataset     dataset1{};
+    otOperationalDatasetTlvs dataset1Tlvs{};
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset1), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset1, &dataset1Tlvs);
+
+    otOperationalDataset     pendingDataset = dataset1;
+    otOperationalDatasetTlvs pendingTlvs{};
+    pendingDataset.mPendingTimestamp.mSeconds             = 10;
+    pendingDataset.mComponents.mIsPendingTimestampPresent = true;
+    pendingDataset.mDelay                                 = 300000;
+    pendingDataset.mComponents.mIsDelayPresent            = true;
+    otDatasetConvertToTlvs(&pendingDataset, &pendingTlvs);
+
+    ASSERT_EQ(otDatasetSetActiveTlvs(instance, &dataset1Tlvs), OT_ERROR_NONE);
+    ASSERT_EQ(otDatasetSetPendingTlvs(instance, &pendingTlvs), OT_ERROR_NONE);
+
+    otOperationalDatasetTlvs checkPending{};
+    ASSERT_EQ(otDatasetGetPendingTlvs(instance, &checkPending), OT_ERROR_NONE);
+
+    // Enable Thread, then immediately Leave(false) so device role is DISABLED while dataset1 + pending remain.
+    bool enableDone = false;
+    host.SetThreadEnabled(true, [&enableDone](otError, const std::string &) { enableDone = true; });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5,
+                         [&]() { return enableDone && host.GetDeviceRole() == OT_DEVICE_ROLE_LEADER; });
+
+    bool leaveDone = false;
+    host.Leave(/* aEraseDataset */ false, [&leaveDone](otError aError, const std::string &) {
+        EXPECT_EQ(aError, OT_ERROR_NONE);
+        leaveDone = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&leaveDone]() { return leaveDone; });
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DISABLED);
+    ASSERT_EQ(otDatasetGetPendingTlvs(instance, &checkPending), OT_ERROR_NONE);
+
+    // Join a different network while disabled: stale pending dataset from dataset1 must be erased.
+    otOperationalDataset     dataset2{};
+    otOperationalDatasetTlvs dataset2Tlvs{};
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset2), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset2, &dataset2Tlvs);
+
+    bool    joinDone  = false;
+    otError joinError = OT_ERROR_FAILED;
+    host.Join(dataset2Tlvs, [&](otError aError, const std::string &) {
+        joinError = aError;
+        joinDone  = true;
+    });
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&joinDone]() { return joinDone; });
+    ASSERT_TRUE(joinDone);
+    EXPECT_EQ(joinError, OT_ERROR_NONE);
+    EXPECT_EQ(otDatasetGetPendingTlvs(instance, &checkPending), OT_ERROR_NOT_FOUND);
+
+    host.Deinit();
+}
