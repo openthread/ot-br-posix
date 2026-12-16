@@ -35,13 +35,19 @@
 #include <string>
 #include <vector>
 
+#include <stdio.h>
 #include <string.h>
 
+#include <openthread/border_routing.h>
 #include <openthread/dataset.h>
 #include <openthread/dataset_ftd.h>
+#include <openthread/dnssd_server.h>
 #include <openthread/link.h>
+#include <openthread/link_metrics.h>
 #include <openthread/mdns.h>
+#include <openthread/nat64.h>
 #include <openthread/netdiag.h>
+#include <openthread/trel.h>
 #include <openthread/platform/radio.h>
 
 #include "common/code_utils.hpp"
@@ -1871,6 +1877,203 @@ TEST(RcpHostApi, ResetKeepsVendorInfoClearedWithNull)
 #ifndef OTBR_PRODUCT_NAME
     EXPECT_STREQ(otThreadGetVendorModel(instance), "");
 #endif
+
+    host.Deinit();
+}
+#endif
+
+// Settings applied to the OpenThread instance directly (e.g. through the CLI or D-Bus) rather than through `RcpHost`
+// are read from the instance that `Reset()` replaces and applied to the new one.
+TEST(RcpHostApi, ResetPreservesDirectlyAppliedSettings)
+{
+    otbr::Host::RcpHost host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "", /* aDryRun */ false,
+                             /* aEnableAutoAttach */ false, /* aDataPath */ "", /* aDaemonMode */ 0);
+    otInstance         *instance;
+
+#if OTBR_ENABLE_NAT64
+    bool nat64Enabled;
+#endif
+#if OTBR_ENABLE_DNS_UPSTREAM_QUERY
+    bool dnsUpstreamQueryEnabled;
+#endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    bool dhcp6PdEnabled;
+#endif
+#if OTBR_ENABLE_TREL
+    bool trelEnabled;
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    bool linkMetricsManagerEnabled;
+#endif
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+    static constexpr uint32_t kInfraIfIndex    = 1;
+    static const char         kLocalHostName[] = "otbr-test-host";
+#endif
+
+    host.Init();
+    instance = ot::FakePlatform::CurrentInstance();
+
+    // Flip each switch away from the state `Init()` leaves it in, so that a reset which merely re-runs `Init()`
+    // is told apart from one that preserves the setting.
+#if OTBR_ENABLE_NAT64
+    nat64Enabled = (otNat64GetTranslatorState(instance) == OT_NAT64_STATE_DISABLED);
+    otNat64SetEnabled(instance, nat64Enabled);
+#endif
+#if OTBR_ENABLE_DNS_UPSTREAM_QUERY
+    dnsUpstreamQueryEnabled = !otDnssdUpstreamQueryIsEnabled(instance);
+    otDnssdUpstreamQuerySetEnabled(instance, dnsUpstreamQueryEnabled);
+#endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    dhcp6PdEnabled = (otBorderRoutingDhcp6PdGetState(instance) == OT_BORDER_ROUTING_DHCP6_PD_STATE_DISABLED);
+    otBorderRoutingDhcp6PdSetEnabled(instance, dhcp6PdEnabled);
+#endif
+#if OTBR_ENABLE_TREL
+    trelEnabled = !otTrelIsEnabled(instance);
+    otTrelSetEnabled(instance, trelEnabled);
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    linkMetricsManagerEnabled = !otLinkMetricsManagerIsEnabled(instance);
+    otLinkMetricsManagerSetEnabled(instance, linkMetricsManagerEnabled);
+#endif
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+    ASSERT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
+    ASSERT_EQ(otMdnsSetLocalHostName(instance, kLocalHostName), OT_ERROR_NONE);
+    ASSERT_EQ(otMdnsSetEnabled(instance, true, kInfraIfIndex), OT_ERROR_NONE);
+#endif
+
+    host.Reset();
+    instance = ot::FakePlatform::CurrentInstance();
+
+#if OTBR_ENABLE_NAT64
+    EXPECT_EQ(otNat64GetTranslatorState(instance) != OT_NAT64_STATE_DISABLED, nat64Enabled);
+#endif
+#if OTBR_ENABLE_DNS_UPSTREAM_QUERY
+    EXPECT_EQ(otDnssdUpstreamQueryIsEnabled(instance), dnsUpstreamQueryEnabled);
+#endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    EXPECT_EQ(otBorderRoutingDhcp6PdGetState(instance) != OT_BORDER_ROUTING_DHCP6_PD_STATE_DISABLED, dhcp6PdEnabled);
+#endif
+#if OTBR_ENABLE_TREL
+    EXPECT_EQ(otTrelIsEnabled(instance), trelEnabled);
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    EXPECT_EQ(otLinkMetricsManagerIsEnabled(instance), linkMetricsManagerEnabled);
+#endif
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+    EXPECT_TRUE(otMdnsIsEnabled(instance));
+    EXPECT_STREQ(otMdnsGetLocalHostName(instance), kLocalHostName);
+
+    // A second reset preserves them as well.
+    host.Reset();
+    instance = ot::FakePlatform::CurrentInstance();
+    EXPECT_TRUE(otMdnsIsEnabled(instance));
+    EXPECT_STREQ(otMdnsGetLocalHostName(instance), kLocalHostName);
+
+    // An mDNS module that was disabled explicitly stays disabled, with its local host name.
+    EXPECT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
+    host.Reset();
+    instance = ot::FakePlatform::CurrentInstance();
+    EXPECT_FALSE(otMdnsIsEnabled(instance));
+    EXPECT_STREQ(otMdnsGetLocalHostName(instance), kLocalHostName);
+
+#if OTBR_ENABLE_BORDER_ROUTING
+    // An explicit request took the mDNS module out of the auto-enable mode.
+    EXPECT_FALSE(otMdnsGetAutoEnableMode(instance));
+
+    // The auto-enable mode is preserved along with an explicitly set local host name.
+    otMdnsSetAutoEnableMode(instance, true);
+    host.Reset();
+    instance = ot::FakePlatform::CurrentInstance();
+    EXPECT_TRUE(otMdnsGetAutoEnableMode(instance));
+    EXPECT_STREQ(otMdnsGetLocalHostName(instance), kLocalHostName);
+#endif
+
+    EXPECT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
+#endif
+
+    host.Deinit();
+}
+
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+// Returns the local host name that the mDNS module of `aInstance` generates from its extended address.
+static std::string GeneratedMdnsLocalHostName(otInstance *aInstance)
+{
+    std::string generatedName = "ot";
+
+    for (uint8_t byte : otLinkGetExtendedAddress(aInstance)->m8)
+    {
+        char hex[sizeof("00")];
+
+        snprintf(hex, sizeof(hex), "%02x", byte);
+        generatedName += hex;
+    }
+
+    return generatedName;
+}
+
+// A reset must not turn defaults into explicit settings: an mDNS module that was never enabled explicitly is left to
+// its auto-enable mode, and a generated local host name is generated again rather than carried over.
+TEST(RcpHostApi, ResetLeavesMdnsDefaultsAlone)
+{
+    otbr::Host::RcpHost host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "", /* aDryRun */ false,
+                             /* aEnableAutoAttach */ false, /* aDataPath */ "", /* aDaemonMode */ 0);
+    otInstance         *instance;
+    bool                enabled;
+#if OTBR_ENABLE_BORDER_ROUTING
+    bool autoEnableMode;
+#endif
+
+    host.Init();
+    instance = ot::FakePlatform::CurrentInstance();
+
+    enabled = otMdnsIsEnabled(instance);
+#if OTBR_ENABLE_BORDER_ROUTING
+    autoEnableMode = otMdnsGetAutoEnableMode(instance);
+#endif
+
+    host.Reset();
+    instance = ot::FakePlatform::CurrentInstance();
+
+    EXPECT_EQ(otMdnsIsEnabled(instance), enabled);
+#if OTBR_ENABLE_BORDER_ROUTING
+    EXPECT_EQ(otMdnsGetAutoEnableMode(instance), autoEnableMode);
+#endif
+    EXPECT_EQ(GeneratedMdnsLocalHostName(instance), otMdnsGetLocalHostName(instance));
+
+    host.Deinit();
+}
+
+// A generated local host name that was renamed to resolve a name conflict ("ot<extaddr>-<number>") is still a
+// generated one: it is generated again rather than carried over with the previous extended address in it.
+TEST(RcpHostApi, ResetRegeneratesRenamedGeneratedMdnsLocalHostName)
+{
+    otbr::Host::RcpHost host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "", /* aDryRun */ false,
+                             /* aEnableAutoAttach */ false, /* aDataPath */ "", /* aDaemonMode */ 0);
+    otInstance         *instance;
+    static constexpr uint32_t kInfraIfIndex = 1;
+
+    host.Init();
+    instance = ot::FakePlatform::CurrentInstance();
+
+    ASSERT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
+    ASSERT_EQ(otMdnsSetLocalHostName(instance, (GeneratedMdnsLocalHostName(instance) + "-12").c_str()), OT_ERROR_NONE);
+
+    host.Reset();
+    instance = ot::FakePlatform::CurrentInstance();
+    EXPECT_EQ(GeneratedMdnsLocalHostName(instance), otMdnsGetLocalHostName(instance));
+
+    // A name that merely starts like a generated one was set explicitly.
+    for (const char *suffix : {"-", "-1a", "x", "-2-"})
+    {
+        std::string name = GeneratedMdnsLocalHostName(instance) + suffix;
+
+        ASSERT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
+        ASSERT_EQ(otMdnsSetLocalHostName(instance, name.c_str()), OT_ERROR_NONE) << name;
+
+        host.Reset();
+        instance = ot::FakePlatform::CurrentInstance();
+        EXPECT_EQ(name, otMdnsGetLocalHostName(instance));
+    }
 
     host.Deinit();
 }
