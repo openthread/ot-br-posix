@@ -1184,6 +1184,44 @@ exit:
 }
 #endif
 
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+// Returns whether `aName` is the local host name that the mDNS module generates from `aExtAddress`: "ot<extaddr>",
+// or that name followed by "-<number>", which is how a generated name is renamed to resolve a name conflict.
+static bool IsGeneratedMdnsLocalHostName(const char *aName, const otExtAddress &aExtAddress)
+{
+    bool        isGenerated   = false;
+    std::string generatedName = "ot";
+
+    for (uint8_t byte : aExtAddress.m8)
+    {
+        char hex[sizeof("00")];
+
+        snprintf(hex, sizeof(hex), "%02x", byte);
+        generatedName += hex;
+    }
+
+    VerifyOrExit(strncmp(aName, generatedName.c_str(), generatedName.size()) == 0);
+    aName += generatedName.size();
+
+    if (*aName != '\0')
+    {
+        VerifyOrExit(*aName == '-');
+        aName++;
+        VerifyOrExit(*aName != '\0');
+
+        for (; *aName != '\0'; aName++)
+        {
+            VerifyOrExit(*aName >= '0' && *aName <= '9');
+        }
+    }
+
+    isGenerated = true;
+
+exit:
+    return isGenerated;
+}
+#endif
+
 void RcpHost::CaptureInstanceSettings(void)
 {
     // The settings below describe how this border router is deployed, not the Thread network it serves. They have
@@ -1210,29 +1248,17 @@ void RcpHost::CaptureInstanceSettings(void)
     {
         const char         *localHostName = otMdnsGetLocalHostName(mInstance);
         const otExtAddress *extAddress    = otLinkGetExtendedAddress(mInstance);
-        std::string         generatedName = "ot";
 
         mIsMdnsEnabled = otMdnsIsEnabled(mInstance);
 #if OTBR_ENABLE_BORDER_ROUTING
         mIsMdnsAutoEnableMode = otMdnsGetAutoEnableMode(mInstance);
 #endif
 
-        // The mDNS module generates its default local host name from the extended address ("ot<extaddr>"), and
-        // does so again for the new instance, whose extended address differs after a factory reset. Any other
-        // name was set explicitly.
-        if (extAddress != nullptr)
-        {
-            for (uint8_t byte : extAddress->m8)
-            {
-                char hex[sizeof("00")];
-
-                snprintf(hex, sizeof(hex), "%02x", byte);
-                generatedName += hex;
-            }
-        }
-
-        mIsMdnsLocalHostNameSet =
-            (localHostName != nullptr) && (extAddress != nullptr) && (generatedName != localHostName);
+        // The mDNS module generates its default local host name from the extended address, and does so again for
+        // the new instance, whose extended address differs after a factory reset. Any other name was set
+        // explicitly.
+        mIsMdnsLocalHostNameSet = (localHostName != nullptr) && (extAddress != nullptr) &&
+                                  !IsGeneratedMdnsLocalHostName(localHostName, *extAddress);
         mMdnsLocalHostName = mIsMdnsLocalHostNameSet ? localHostName : "";
     }
 #endif
