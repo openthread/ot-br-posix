@@ -1320,7 +1320,12 @@ void RcpHost::ReapplyInstanceSettings(void)
 
 #if OTBR_ENABLE_MDNS_OPENTHREAD
     {
+        // The platform has an infrastructure interface only with one of these features.
+#if OTBR_ENABLE_BORDER_ROUTING || OTBR_ENABLE_BACKBONE_ROUTER
         uint32_t infraIfIndex = otSysGetInfraNetifIndex();
+#else
+        uint32_t infraIfIndex = 0;
+#endif
 
         if (mIsMdnsLocalHostNameSet)
         {
