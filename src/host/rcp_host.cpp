@@ -1217,8 +1217,9 @@ void RcpHost::CaptureInstanceSettings(void)
             }
         }
 
-        mIsMdnsLocalHostNameSet = (localHostName != nullptr) && (generatedName != localHostName);
-        mMdnsLocalHostName      = mIsMdnsLocalHostNameSet ? localHostName : "";
+        mIsMdnsLocalHostNameSet =
+            (localHostName != nullptr) && (extAddress != nullptr) && (generatedName != localHostName);
+        mMdnsLocalHostName = mIsMdnsLocalHostNameSet ? localHostName : "";
     }
 #endif
 
