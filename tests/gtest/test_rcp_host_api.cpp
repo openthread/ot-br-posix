@@ -38,10 +38,12 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <openthread/border_routing.h>
 #include <openthread/dataset.h>
 #include <openthread/dataset_ftd.h>
 #include <openthread/dnssd_server.h>
 #include <openthread/link.h>
+#include <openthread/link_metrics.h>
 #include <openthread/mdns.h>
 #include <openthread/nat64.h>
 #include <openthread/netdiag.h>
@@ -1894,8 +1896,14 @@ TEST(RcpHostApi, ResetPreservesDirectlyAppliedSettings)
 #if OTBR_ENABLE_DNS_UPSTREAM_QUERY
     bool dnsUpstreamQueryEnabled;
 #endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    bool dhcp6PdEnabled;
+#endif
 #if OTBR_ENABLE_TREL
     bool trelEnabled;
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    bool linkMetricsManagerEnabled;
 #endif
 #if OTBR_ENABLE_MDNS_OPENTHREAD
     static constexpr uint32_t kInfraIfIndex    = 1;
@@ -1915,9 +1923,17 @@ TEST(RcpHostApi, ResetPreservesDirectlyAppliedSettings)
     dnsUpstreamQueryEnabled = !otDnssdUpstreamQueryIsEnabled(instance);
     otDnssdUpstreamQuerySetEnabled(instance, dnsUpstreamQueryEnabled);
 #endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    dhcp6PdEnabled = (otBorderRoutingDhcp6PdGetState(instance) == OT_BORDER_ROUTING_DHCP6_PD_STATE_DISABLED);
+    otBorderRoutingDhcp6PdSetEnabled(instance, dhcp6PdEnabled);
+#endif
 #if OTBR_ENABLE_TREL
     trelEnabled = !otTrelIsEnabled(instance);
     otTrelSetEnabled(instance, trelEnabled);
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    linkMetricsManagerEnabled = !otLinkMetricsManagerIsEnabled(instance);
+    otLinkMetricsManagerSetEnabled(instance, linkMetricsManagerEnabled);
 #endif
 #if OTBR_ENABLE_MDNS_OPENTHREAD
     ASSERT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
@@ -1934,8 +1950,14 @@ TEST(RcpHostApi, ResetPreservesDirectlyAppliedSettings)
 #if OTBR_ENABLE_DNS_UPSTREAM_QUERY
     EXPECT_EQ(otDnssdUpstreamQueryIsEnabled(instance), dnsUpstreamQueryEnabled);
 #endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    EXPECT_EQ(otBorderRoutingDhcp6PdGetState(instance) != OT_BORDER_ROUTING_DHCP6_PD_STATE_DISABLED, dhcp6PdEnabled);
+#endif
 #if OTBR_ENABLE_TREL
     EXPECT_EQ(otTrelIsEnabled(instance), trelEnabled);
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    EXPECT_EQ(otLinkMetricsManagerIsEnabled(instance), linkMetricsManagerEnabled);
 #endif
 #if OTBR_ENABLE_MDNS_OPENTHREAD
     EXPECT_TRUE(otMdnsIsEnabled(instance));
