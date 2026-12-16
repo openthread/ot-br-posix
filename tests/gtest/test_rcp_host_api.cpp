@@ -1973,6 +1973,22 @@ TEST(RcpHostApi, ResetPreservesDirectlyAppliedSettings)
 }
 
 #if OTBR_ENABLE_MDNS_OPENTHREAD
+// Returns the local host name that the mDNS module of `aInstance` generates from its extended address.
+static std::string GeneratedMdnsLocalHostName(otInstance *aInstance)
+{
+    std::string generatedName = "ot";
+
+    for (uint8_t byte : otLinkGetExtendedAddress(aInstance)->m8)
+    {
+        char hex[sizeof("00")];
+
+        snprintf(hex, sizeof(hex), "%02x", byte);
+        generatedName += hex;
+    }
+
+    return generatedName;
+}
+
 // A reset must not turn defaults into explicit settings: an mDNS module that was never enabled explicitly is left to
 // its auto-enable mode, and a generated local host name is generated again rather than carried over.
 TEST(RcpHostApi, ResetLeavesMdnsDefaultsAlone)
@@ -1984,7 +2000,6 @@ TEST(RcpHostApi, ResetLeavesMdnsDefaultsAlone)
 #if OTBR_ENABLE_BORDER_ROUTING
     bool autoEnableMode;
 #endif
-    std::string generatedName = "ot";
 
     host.Init();
     instance = ot::FakePlatform::CurrentInstance();
@@ -1997,19 +2012,46 @@ TEST(RcpHostApi, ResetLeavesMdnsDefaultsAlone)
     host.Reset();
     instance = ot::FakePlatform::CurrentInstance();
 
-    for (uint8_t byte : otLinkGetExtendedAddress(instance)->m8)
-    {
-        char hex[sizeof("00")];
-
-        snprintf(hex, sizeof(hex), "%02x", byte);
-        generatedName += hex;
-    }
-
     EXPECT_EQ(otMdnsIsEnabled(instance), enabled);
 #if OTBR_ENABLE_BORDER_ROUTING
     EXPECT_EQ(otMdnsGetAutoEnableMode(instance), autoEnableMode);
 #endif
-    EXPECT_EQ(generatedName, otMdnsGetLocalHostName(instance));
+    EXPECT_EQ(GeneratedMdnsLocalHostName(instance), otMdnsGetLocalHostName(instance));
+
+    host.Deinit();
+}
+
+// A generated local host name that was renamed to resolve a name conflict ("ot<extaddr>-<number>") is still a
+// generated one: it is generated again rather than carried over with the previous extended address in it.
+TEST(RcpHostApi, ResetRegeneratesRenamedGeneratedMdnsLocalHostName)
+{
+    otbr::Host::RcpHost host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "", /* aDryRun */ false,
+                             /* aEnableAutoAttach */ false, /* aDataPath */ "", /* aDaemonMode */ 0);
+    otInstance         *instance;
+    static constexpr uint32_t kInfraIfIndex = 1;
+
+    host.Init();
+    instance = ot::FakePlatform::CurrentInstance();
+
+    ASSERT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
+    ASSERT_EQ(otMdnsSetLocalHostName(instance, (GeneratedMdnsLocalHostName(instance) + "-12").c_str()), OT_ERROR_NONE);
+
+    host.Reset();
+    instance = ot::FakePlatform::CurrentInstance();
+    EXPECT_EQ(GeneratedMdnsLocalHostName(instance), otMdnsGetLocalHostName(instance));
+
+    // A name that merely starts like a generated one was set explicitly.
+    for (const char *suffix : {"-", "-1a", "x", "-2-"})
+    {
+        std::string name = GeneratedMdnsLocalHostName(instance) + suffix;
+
+        ASSERT_EQ(otMdnsSetEnabled(instance, false, kInfraIfIndex), OT_ERROR_NONE);
+        ASSERT_EQ(otMdnsSetLocalHostName(instance, name.c_str()), OT_ERROR_NONE) << name;
+
+        host.Reset();
+        instance = ot::FakePlatform::CurrentInstance();
+        EXPECT_EQ(name, otMdnsGetLocalHostName(instance));
+    }
 
     host.Deinit();
 }
