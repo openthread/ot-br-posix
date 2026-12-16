@@ -1206,8 +1206,6 @@ void RcpHost::CaptureInstanceSettings(void)
     mIsLinkMetricsManagerEnabled = otLinkMetricsManagerIsEnabled(mInstance);
 #endif
 
-    mIsTransmitPowerValid = (otPlatRadioGetTransmitPower(mInstance, &mTransmitPower) == OT_ERROR_NONE);
-
 #if OTBR_ENABLE_MDNS_OPENTHREAD
     {
         const char         *localHostName = otMdnsGetLocalHostName(mInstance);
@@ -1292,12 +1290,6 @@ void RcpHost::ReapplyInstanceSettings(void)
 #if OTBR_ENABLE_LINK_METRICS_TELEMETRY
     otLinkMetricsManagerSetEnabled(mInstance, mIsLinkMetricsManagerEnabled);
 #endif
-
-    if (mIsTransmitPowerValid)
-    {
-        ThreadHelper::LogOpenThreadResult("Re-apply transmit power",
-                                          otPlatRadioSetTransmitPower(mInstance, mTransmitPower));
-    }
 
 #if OTBR_ENABLE_MDNS_OPENTHREAD
     {

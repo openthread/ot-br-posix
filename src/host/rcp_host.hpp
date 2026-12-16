@@ -364,8 +364,6 @@ private:
 #if OTBR_ENABLE_LINK_METRICS_TELEMETRY
     bool mIsLinkMetricsManagerEnabled = false;
 #endif
-    bool   mIsTransmitPowerValid = false; // Whether the transmit power could be read from the radio.
-    int8_t mTransmitPower        = 0;     // In dBm.
 #if OTBR_ENABLE_MDNS_OPENTHREAD
     bool        mIsMdnsEnabled          = false;
     bool        mIsMdnsAutoEnableMode   = false; // Whether the mDNS module follows the infrastructure interface.
