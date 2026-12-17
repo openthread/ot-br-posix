@@ -106,6 +106,7 @@ TEST(RcpHostApi, DeviceRoleChangesCorrectlyAfterSetThreadEnabled)
     EXPECT_EQ(error, OT_ERROR_NONE);
     EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DISABLED);
     EXPECT_EQ(threadEnabledState, otbr::Host::ThreadEnabledState::kStateEnabled);
+    EXPECT_TRUE(otLinkIsEnabled(ot::FakePlatform::CurrentInstance()));
 
     // 2. Set active dataset and start it
     {
@@ -139,6 +140,7 @@ TEST(RcpHostApi, DeviceRoleChangesCorrectlyAfterSetThreadEnabled)
     EXPECT_EQ(error, OT_ERROR_NONE);
     EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DISABLED);
     EXPECT_EQ(threadEnabledState, otbr::Host::ThreadEnabledState::kStateDisabled);
+    EXPECT_FALSE(otLinkIsEnabled(ot::FakePlatform::CurrentInstance()));
 
     // 5. Duplicate call, should get OT_ERROR_BUSY
     error                   = OT_ERROR_FAILED;
@@ -156,6 +158,46 @@ TEST(RcpHostApi, DeviceRoleChangesCorrectlyAfterSetThreadEnabled)
     EXPECT_EQ(error, OT_ERROR_NONE);
     EXPECT_EQ(error2, OT_ERROR_BUSY);
     EXPECT_EQ(threadEnabledState, otbr::Host::ThreadEnabledState::kStateDisabled);
+    EXPECT_FALSE(otLinkIsEnabled(ot::FakePlatform::CurrentInstance()));
+
+    // 6. Enable again, the link should be re-enabled and the device should attach with the active dataset.
+    error          = OT_ERROR_FAILED;
+    resultReceived = false;
+    host.SetThreadEnabled(true, receiver);
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&resultReceived]() { return resultReceived; });
+    EXPECT_EQ(error, OT_ERROR_NONE);
+    EXPECT_EQ(threadEnabledState, otbr::Host::ThreadEnabledState::kStateEnabled);
+    EXPECT_TRUE(otLinkIsEnabled(ot::FakePlatform::CurrentInstance()));
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1,
+                         [&host]() { return host.GetDeviceRole() == OT_DEVICE_ROLE_LEADER; });
+    EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
+
+    host.Deinit();
+}
+
+TEST(RcpHostApi, SetThreadEnabledSucceedsWhenInterfaceIsUp)
+{
+    otError                                     error          = OT_ERROR_FAILED;
+    bool                                        resultReceived = false;
+    otbr::MainloopContext                       mainloop;
+    otbr::Host::ThreadHost::AsyncResultReceiver receiver = [&resultReceived, &error](otError            aError,
+                                                                                     const std::string &aErrorMsg) {
+        OT_UNUSED_VARIABLE(aErrorMsg);
+        resultReceived = true;
+        error          = aError;
+    };
+    otbr::Host::RcpHost host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "", /* aDryRun */ false,
+                             /* aEnableAutoAttach */ false, /* aDataPath */ "", /* aDaemonMode */ 0);
+
+    host.Init();
+
+    // Bring the Thread interface up outside SetThreadEnabled() (e.g. ot-ctl), where otLinkSetEnabled() fails.
+    EXPECT_EQ(otIp6SetEnabled(ot::FakePlatform::CurrentInstance(), true), OT_ERROR_NONE);
+
+    host.SetThreadEnabled(true, receiver);
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&resultReceived]() { return resultReceived; });
+    EXPECT_EQ(error, OT_ERROR_NONE);
+    EXPECT_TRUE(otLinkIsEnabled(ot::FakePlatform::CurrentInstance()));
 
     host.Deinit();
 }
