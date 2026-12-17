@@ -33,6 +33,8 @@
 #include <string>
 #include <vector>
 
+#include <openthread/trel.h>
+
 #include "host/rcp_host.hpp"
 #include "mdns/mdns.hpp"
 #include "trel_dnssd/trel_dnssd.hpp"
@@ -58,7 +60,9 @@ protected:
                 std::vector<const char *>(),
                 /* aBackboneInterfaceName */ "",
                 /* aDryRun */ false,
-                /* aEnableAutoAttach */ false)
+                /* aEnableAutoAttach */ false,
+                /* aDataPath */ "",
+                /* aDaemonMode */ 0)
         , mTrelDnssd(mHost, mPublisher)
     {
     }
@@ -107,7 +111,7 @@ protected:
     std::vector<std::string> mNetifNames;
     std::vector<uint32_t>    mNetifIndexes;
 
-    // The host is not initialized: browsing uses the publisher only.
+    // The host is not initialized unless a test does it: browsing uses the publisher only.
     otbr::Host::RcpHost                      mHost;
     ::testing::StrictMock<MockMdnsPublisher> mPublisher;
     otbr::TrelDnssd::TrelDnssd               mTrelDnssd;
@@ -277,6 +281,69 @@ TEST_F(TrelDnssdTest, InitializeOnAMissingNetifRemovesTheSubscription)
     ExpectNoSubscribeOrUnsubscribe();
     mTrelDnssd.StopBrowse();
     VerifyExpectations();
+}
+
+TEST_F(TrelDnssdTest, PeerDiscoveredBeforeBrowseStopsIsReportedAgainAfterBrowseRestarts)
+{
+    static const uint8_t kPeerExtAddress[] = {0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0};
+    static const uint8_t kPeerExtPanId[]   = {0xde, 0xad, 0x00, 0xbe, 0xef, 0x00, 0xca, 0xfe};
+
+    otbr::Mdns::Publisher::DiscoveredInstanceInfo peerInstance;
+    otbr::Ip6Address                              peerAddress;
+    otInstance                                   *instance;
+
+    if (!HasNetifs(1))
+    {
+        GTEST_SKIP() << kNoNetifMessage;
+    }
+
+    mHost.Init();
+    instance = mHost.GetInstance();
+    // TREL may be disabled by the default feature flags.
+    otTrelSetEnabled(instance, true);
+    ASSERT_TRUE(otTrelIsEnabled(instance));
+
+    ASSERT_EQ(otbr::Ip6Address::FromString("fe80::1", peerAddress), OTBR_ERROR_NONE);
+    peerInstance.mNetifIndex = mNetifIndexes[0];
+    peerInstance.mName       = "123456789abcdef0";
+    peerInstance.mHostName   = "otbr-peer.local.";
+    peerInstance.mPort       = 12345;
+    peerInstance.AddAddress(peerAddress);
+    ASSERT_EQ(otbr::Mdns::Publisher::EncodeTxtData(
+                  {{"xa", kPeerExtAddress, sizeof(kPeerExtAddress)}, {"xp", kPeerExtPanId, sizeof(kPeerExtPanId)}},
+                  peerInstance.mTxtData),
+              OTBR_ERROR_NONE);
+
+    ExpectSubscribe(mNetifIndexes[0]);
+    SetPublisherReady();
+    mTrelDnssd.Initialize(mNetifNames[0]);
+    mTrelDnssd.StartBrowse();
+    VerifyExpectations();
+
+    // 1. The discovered peer is reported to OpenThread.
+    mPublisher.TestOnServiceResolved(kTrelServiceType, peerInstance);
+    EXPECT_EQ(otTrelGetNumberOfPeers(instance), 1);
+
+    // 2. Disabling TREL clears the OpenThread peer table and stops the browse (as `otPlatTrelDisable()` does).
+    ExpectUnsubscribe(mNetifIndexes[0]);
+    otTrelSetEnabled(instance, false);
+    mTrelDnssd.StopBrowse();
+    VerifyExpectations();
+    EXPECT_EQ(otTrelGetNumberOfPeers(instance), 0);
+
+    // 3. After TREL is enabled and the browse restarts, the same peer is reported to OpenThread again.
+    ExpectSubscribe(mNetifIndexes[0]);
+    otTrelSetEnabled(instance, true);
+    mTrelDnssd.StartBrowse();
+    VerifyExpectations();
+    mPublisher.TestOnServiceResolved(kTrelServiceType, peerInstance);
+    EXPECT_EQ(otTrelGetNumberOfPeers(instance), 1);
+
+    ExpectUnsubscribe(mNetifIndexes[0]);
+    mTrelDnssd.StopBrowse();
+    VerifyExpectations();
+
+    mHost.Deinit();
 }
 
 #endif // OTBR_ENABLE_TREL_DNSSD

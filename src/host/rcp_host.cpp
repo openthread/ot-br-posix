@@ -854,6 +854,13 @@ void RcpHost::SetThreadEnabled(bool aEnabled, const AsyncResultReceiver aReceive
             ExitNow();
         }
 
+        // Thread may have been started outside SetThreadEnabled() (auto-attach, ot-ctl) with the interface up,
+        // where otLinkSetEnabled() fails even though the link is already enabled.
+        if (!otLinkIsEnabled(mInstance))
+        {
+            SuccessOrExit(error = otLinkSetEnabled(mInstance, true), errorMsg = "Failed to enable Thread link");
+        }
+
         if (otDatasetGetActiveTlvs(mInstance, &datasetTlvs) != OT_ERROR_NOT_FOUND && datasetTlvs.mLength > 0 &&
             otThreadGetDeviceRole(mInstance) == OT_DEVICE_ROLE_DISABLED)
         {
@@ -1017,6 +1024,7 @@ void RcpHost::DisableThreadAfterDetach(void)
 
     SuccessOrExit(error = otThreadSetEnabled(mInstance, false), errorMsg = "Failed to disable Thread stack");
     SuccessOrExit(error = otIp6SetEnabled(mInstance, false), errorMsg = "Failed to disable Thread interface");
+    SuccessOrExit(error = otLinkSetEnabled(mInstance, false), errorMsg = "Failed to disable Thread link");
 
     UpdateThreadEnabledState(ThreadEnabledState::kStateDisabled);
 
