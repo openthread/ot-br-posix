@@ -63,19 +63,23 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 12
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       run: tests/scripts/bootstrap.sh
     - name: Build
       run: |
         OTBR_BUILD_DIR="./build/temp" script/cmake-build ${OTBR_OPTIONS}
     - name: Build OTBR Docker Image
+      timeout-minutes: 25
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       run: |
-        sudo docker build -t otbr-ncp \
+        docker build -t otbr-ncp \
             -f ./etc/docker/test/Dockerfile . \
             --build-arg NAT64=0 \
             --build-arg WEB_GUI=0 \
             --build-arg REST_API=0 \
             --build-arg FIREWALL=0 \
-            --build-arg MDNS=${{ matrix.mdns }} \
+            --build-arg MDNS="${OTBR_MDNS}" \
             --build-arg OTBR_OPTIONS="${OTBR_OPTIONS}"
     - name: Run
       run: |

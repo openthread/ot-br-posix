@@ -191,34 +191,55 @@ case "$(uname)" in
                 # unit MB
                 EXPAND_SIZE=1024
 
-                [ -d "$TOOLS_HOME"/images ] || mkdir -p "$TOOLS_HOME"/images
+                STAGING_DIR="$TOOLS_HOME/images/.staging"
+                STAGING_IMAGE_PATH="$STAGING_DIR/$FINAL_IMAGE_FILENAME"
+                mkdir -p "$STAGING_DIR"
 
-                # Name of the archive file as it will be saved by curl -LO
+                # Local filename for the downloaded archive
                 LOCAL_ARCHIVE_FILENAME=$(basename "${IMAGE_URL}")
 
-                # Download the archive if it's not already present in the current directory
-                [[ -f $LOCAL_ARCHIVE_FILENAME ]] || curl -fLO "$IMAGE_URL"
-
-                # Decompress/extract the image to /tmp with the name $FINAL_IMAGE_FILENAME
-                # e.g. /tmp/raspbian.img
-                if [ "$ARCHIVE_TYPE" == "zip" ]; then
-                    # Assumes the zip file "$IMAGE_STEM_NAME.zip" contains "$IMAGE_STEM_NAME.img" at its root
-                    unzip -o "$LOCAL_ARCHIVE_FILENAME" "${IMAGE_STEM_NAME}.img" -d /tmp
-                elif [ "$ARCHIVE_TYPE" == "xz" ]; then
-                    # Decompresses "$IMAGE_STEM_NAME.img.xz" to "/tmp/$IMAGE_STEM_NAME.img"
-                    xz -dc "$LOCAL_ARCHIVE_FILENAME" >"/tmp/$FINAL_IMAGE_FILENAME"
+                # Download the archive via a temporary file so interrupted downloads retry cleanly
+                if [[ ! -f $LOCAL_ARCHIVE_FILENAME ]]; then
+                    rm -f "${LOCAL_ARCHIVE_FILENAME}.tmp"
+                    curl -fLo "${LOCAL_ARCHIVE_FILENAME}.tmp" \
+                        --connect-timeout 15 --speed-limit 10240 --speed-time 15 \
+                        "$IMAGE_URL"
+                    mv "${LOCAL_ARCHIVE_FILENAME}.tmp" "$LOCAL_ARCHIVE_FILENAME"
                 fi
 
-                # Expand the image in /tmp and then move it to its final destination
-                (cd /tmp \
-                    && dd if=/dev/zero bs=1048576 count="$EXPAND_SIZE" >>"$FINAL_IMAGE_FILENAME" \
-                    && mv "$FINAL_IMAGE_FILENAME" "$FINAL_IMAGE_PATH_IN_TOOLS")
+                # Detach any leaked loop devices from an interrupted expand.sh before recreating the staging image
+                while IFS= read -r loop_dev; do
+                    if [[ -n $loop_dev ]]; then
+                        sudo losetup -d "$loop_dev" || true
+                    fi
+                done < <(sudo losetup -j "$STAGING_IMAGE_PATH" 2>/dev/null | cut -d: -f1 || true)
+                rm -f "$STAGING_IMAGE_PATH"
+
+                # Decompress/extract the image into the same-filesystem staging directory
+                if [ "$ARCHIVE_TYPE" == "zip" ]; then
+                    # Assumes the zip file "$IMAGE_STEM_NAME.zip" contains "$IMAGE_STEM_NAME.img" at its root
+                    if ! unzip -o "$LOCAL_ARCHIVE_FILENAME" "${IMAGE_STEM_NAME}.img" -d "$STAGING_DIR"; then
+                        rm -f "$LOCAL_ARCHIVE_FILENAME" "$STAGING_IMAGE_PATH"
+                        exit 1
+                    fi
+                elif [ "$ARCHIVE_TYPE" == "xz" ]; then
+                    # Decompresses "$IMAGE_STEM_NAME.img.xz" to "$STAGING_IMAGE_PATH"
+                    if ! xz -dc "$LOCAL_ARCHIVE_FILENAME" >"$STAGING_IMAGE_PATH"; then
+                        rm -f "$LOCAL_ARCHIVE_FILENAME" "$STAGING_IMAGE_PATH"
+                        exit 1
+                    fi
+                fi
+
+                # Expand the staged image before atomically moving it to its final destination
+                truncate -s +"${EXPAND_SIZE}M" "$STAGING_IMAGE_PATH"
+
+                (cd docker-rpi-emu/scripts \
+                    && sudo ./expand.sh "$STAGING_IMAGE_PATH" "$EXPAND_SIZE")
+
+                mv "$STAGING_IMAGE_PATH" "$FINAL_IMAGE_PATH_IN_TOOLS"
 
                 # Clean up the downloaded archive from the current directory
                 rm -f "$LOCAL_ARCHIVE_FILENAME"
-
-                (cd docker-rpi-emu/scripts \
-                    && sudo ./expand.sh "$FINAL_IMAGE_PATH_IN_TOOLS" "$EXPAND_SIZE")
             }
         fi
         ;;
