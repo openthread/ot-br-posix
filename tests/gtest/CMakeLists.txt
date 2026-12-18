@@ -74,8 +74,6 @@ if(OTBR_WEB)
         ${JSONCPP_GTEST_LIBRARIES}
         otbr-common
         otbr-utils
-        openthread-ftd
-        openthread-posix
         mbedtls
         pthread
         GTest::gmock_main
