@@ -615,8 +615,9 @@ void RcpHost::Join(const otOperationalDatasetTlvs &aActiveOpDatasetTlvs, const A
             errorMsg = "Already Joined the target network";
             ExitNow();
         }
-        else if (GetDeviceRole() == OT_DEVICE_ROLE_DETACHED && otDatasetIsValid(&curDatasetTlvs, /* aActive */ true) &&
-                 otDatasetTlvsCompare(&aActiveOpDatasetTlvs, &curDatasetTlvs))
+
+        if (GetDeviceRole() == OT_DEVICE_ROLE_DETACHED && otDatasetIsValid(&curDatasetTlvs, /* aActive */ true) &&
+            otDatasetTlvsCompare(&aActiveOpDatasetTlvs, &curDatasetTlvs))
         {
             // Already attaching to the same network; keep attaching without erasing persistent settings.
             auto joinReceiver = TakeCallback(mJoinReceiver);
