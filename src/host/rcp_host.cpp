@@ -603,15 +603,29 @@ void RcpHost::Join(const otOperationalDatasetTlvs &aActiveOpDatasetTlvs, const A
     }
 
     error = otDatasetGetActiveTlvs(mInstance, &curDatasetTlvs);
-    if (error == OT_ERROR_NONE && noNeedRejoin(aActiveOpDatasetTlvs, curDatasetTlvs) && IsAttached())
+    if (error == OT_ERROR_NONE)
     {
-        // Do not leave and re-join if this device has already joined the same network. This can help elimilate
-        // unnecessary connectivity and topology disruption and save the time for re-joining. It's more useful for use
-        // cases where Thread networks are dynamically brought up and torn down (e.g. Thread on mobile phones).
-        SuccessOrExit(error    = otDatasetSetActiveTlvs(mInstance, &aActiveOpDatasetTlvs),
-                      errorMsg = "Failed to set Active Operational Dataset");
-        errorMsg = "Already Joined the target network";
-        ExitNow();
+        if (IsAttached() && noNeedRejoin(aActiveOpDatasetTlvs, curDatasetTlvs))
+        {
+            // Do not leave and re-join if this device has already joined the same network. This can help elimilate
+            // unnecessary connectivity and topology disruption and save the time for re-joining. It's more useful for
+            // use cases where Thread networks are dynamically brought up and torn down (e.g. Thread on mobile phones).
+            SuccessOrExit(error    = otDatasetSetActiveTlvs(mInstance, &aActiveOpDatasetTlvs),
+                          errorMsg = "Failed to set Active Operational Dataset");
+            errorMsg = "Already Joined the target network";
+            ExitNow();
+        }
+
+        if (GetDeviceRole() == OT_DEVICE_ROLE_DETACHED && otDatasetIsValid(&curDatasetTlvs, /* aActive */ true) &&
+            otDatasetTlvsCompare(&aActiveOpDatasetTlvs, &curDatasetTlvs))
+        {
+            // Already attaching to the same network; keep attaching without erasing persistent settings.
+            auto joinReceiver = TakeCallback(mJoinReceiver);
+            mJoinReceiver     = aReceiver;
+            SafeInvoke(joinReceiver, OT_ERROR_ABORT, "Join() is aborted");
+            receiveResultHere = false;
+            ExitNow();
+        }
     }
 
     if (GetDeviceRole() != OT_DEVICE_ROLE_DISABLED)

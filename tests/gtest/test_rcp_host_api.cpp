@@ -42,7 +42,9 @@
 #include <openthread/link.h>
 #include <openthread/mdns.h>
 #include <openthread/netdiag.h>
+#include <openthread/tasklet.h>
 #include <openthread/platform/radio.h>
+#include <openthread/platform/settings.h>
 
 #include "common/code_utils.hpp"
 #include "common/mainloop.hpp"
@@ -929,13 +931,11 @@ TEST(RcpHostApi, StateChangesCorrectlyAfterJoin)
     host.Join(datasetTlvs, receiver_);
     host.Join(datasetTlvs, receiver);
 
-    // Unlike the single-pass 0s waits above, this step undergoes a full
-    // Detach -> re-Join -> Leader-formation sequence which requires multiple
-    // mainloop iterations to complete.
+    // The second Join with the same dataset while detached aborts the first in place without detaching.
     MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1,
                          [&resultReceived, &resultReceived_]() { return resultReceived && resultReceived_; });
     EXPECT_EQ(error_, OT_ERROR_ABORT);
-    EXPECT_STREQ(errorMsg_.c_str(), "Aborted by leave/disable operation"); // The second Join will trigger Leave first.
+    EXPECT_STREQ(errorMsg_.c_str(), "Join() is aborted");
     EXPECT_EQ(error, OT_ERROR_NONE);
     EXPECT_STREQ(errorMsg.c_str(), "Join succeeded");
     EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
@@ -1027,6 +1027,221 @@ TEST(RcpHostApi, StateChangesCorrectlyAfterJoin)
     ASSERT_EQ(otDatasetGetActive(ot::FakePlatform::CurrentInstance(), &activeDataset), OT_ERROR_NONE);
     EXPECT_EQ(memcmp(activeDataset.mExtendedPanId.m8, newDataset.mExtendedPanId.m8, sizeof(newDataset.mExtendedPanId)),
               0);
+
+    host.Deinit();
+}
+
+TEST(RcpHostApi, JoinSameDatasetWhileDetachedPreservesPersistentSettings)
+{
+    otbr::MainloopContext mainloop;
+    otbr::Host::RcpHost   host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "",
+                               /* aDryRun */ false, /* aEnableAutoAttach */ false, /* aDataPath */ "",
+                               /* aDaemonMode */ 0);
+
+    host.Init();
+    otInstance *instance = ot::FakePlatform::CurrentInstance();
+
+    otOperationalDataset     dataset;
+    otOperationalDatasetTlvs datasetTlvs;
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset, &datasetTlvs);
+    ASSERT_EQ(otDatasetSetActiveTlvs(instance, &datasetTlvs), OT_ERROR_NONE);
+
+    constexpr uint16_t kSentinelValue = 0x5a5a;
+    ASSERT_EQ(otPlatSettingsSet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN,
+                                reinterpret_cast<const uint8_t *>(&kSentinelValue), sizeof(kSentinelValue)),
+              OT_ERROR_NONE);
+
+    host.SetThreadEnabled(true, nullptr);
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DETACHED);
+    otTaskletsProcess(instance);
+
+    bool activeDatasetChanged = false;
+    host.GetThreadHelper()->AddActiveDatasetChangeHandler(
+        [&activeDatasetChanged](const otOperationalDatasetTlvs &) { activeDatasetChanged = true; });
+
+    bool        firstResultReceived = false;
+    otError     firstError          = OT_ERROR_FAILED;
+    std::string firstErrorMsg;
+    host.Join(datasetTlvs, [&](otError aError, const std::string &aErrorMsg) {
+        firstResultReceived = true;
+        firstError          = aError;
+        firstErrorMsg       = aErrorMsg;
+    });
+    EXPECT_FALSE(firstResultReceived);
+    EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DETACHED);
+
+    // A second overlapping Join() with the same dataset aborts the first in place without detaching.
+    bool        secondResultReceived = false;
+    otError     secondError          = OT_ERROR_FAILED;
+    std::string secondErrorMsg;
+    host.Join(datasetTlvs, [&](otError aError, const std::string &aErrorMsg) {
+        secondResultReceived = true;
+        secondError          = aError;
+        secondErrorMsg       = aErrorMsg;
+    });
+    EXPECT_TRUE(firstResultReceived);
+    EXPECT_EQ(firstError, OT_ERROR_ABORT);
+    EXPECT_STREQ(firstErrorMsg.c_str(), "Join() is aborted");
+    EXPECT_FALSE(secondResultReceived);
+    EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DETACHED);
+    otTaskletsProcess(instance);
+    EXPECT_FALSE(activeDatasetChanged);
+
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&secondResultReceived]() { return secondResultReceived; });
+    EXPECT_TRUE(secondResultReceived);
+    EXPECT_EQ(secondError, OT_ERROR_NONE);
+    EXPECT_STREQ(secondErrorMsg.c_str(), "Join succeeded");
+    EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
+
+    uint16_t readValue = 0;
+    uint16_t readLen   = sizeof(readValue);
+    EXPECT_EQ(otPlatSettingsGet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN, 0,
+                                reinterpret_cast<uint8_t *>(&readValue), &readLen),
+              OT_ERROR_NONE);
+    EXPECT_EQ(readLen, sizeof(readValue));
+    EXPECT_EQ(readValue, kSentinelValue);
+
+    host.Deinit();
+}
+
+TEST(RcpHostApi, JoinDifferentDatasetWhileDetachedErasesPersistentSettings)
+{
+    otbr::MainloopContext mainloop;
+    otbr::Host::RcpHost   host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "",
+                               /* aDryRun */ false, /* aEnableAutoAttach */ false, /* aDataPath */ "",
+                               /* aDaemonMode */ 0);
+
+    host.Init();
+    otInstance *instance = ot::FakePlatform::CurrentInstance();
+
+    otOperationalDataset     dataset1;
+    otOperationalDatasetTlvs dataset1Tlvs;
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset1), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset1, &dataset1Tlvs);
+    ASSERT_EQ(otDatasetSetActiveTlvs(instance, &dataset1Tlvs), OT_ERROR_NONE);
+
+    constexpr uint16_t kSentinelValue = 0x5a5a;
+    ASSERT_EQ(otPlatSettingsSet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN,
+                                reinterpret_cast<const uint8_t *>(&kSentinelValue), sizeof(kSentinelValue)),
+              OT_ERROR_NONE);
+
+    host.SetThreadEnabled(true, nullptr);
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DETACHED);
+
+    otOperationalDataset     dataset2;
+    otOperationalDatasetTlvs dataset2Tlvs;
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &dataset2), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&dataset2, &dataset2Tlvs);
+
+    bool    resultReceived = false;
+    otError error          = OT_ERROR_FAILED;
+    host.Join(dataset2Tlvs, [&](otError aError, const std::string &) {
+        resultReceived = true;
+        error          = aError;
+    });
+
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&resultReceived]() { return resultReceived; });
+    EXPECT_TRUE(resultReceived);
+    EXPECT_EQ(error, OT_ERROR_NONE);
+    EXPECT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_LEADER);
+
+    uint16_t readValue = 0;
+    uint16_t readLen   = sizeof(readValue);
+    EXPECT_EQ(otPlatSettingsGet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN, 0,
+                                reinterpret_cast<uint8_t *>(&readValue), &readLen),
+              OT_ERROR_NOT_FOUND);
+
+    host.Deinit();
+}
+
+TEST(RcpHostApi, JoinModifiedFieldWhileDetachedDetachesAndApplies)
+{
+    otbr::MainloopContext mainloop;
+    otbr::Host::RcpHost   host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "",
+                               /* aDryRun */ false, /* aEnableAutoAttach */ false, /* aDataPath */ "",
+                               /* aDaemonMode */ 0);
+
+    host.Init();
+    otInstance *instance = ot::FakePlatform::CurrentInstance();
+
+    otOperationalDataset     curDataset;
+    otOperationalDatasetTlvs curDatasetTlvs;
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &curDataset), OT_ERROR_NONE);
+    otDatasetConvertToTlvs(&curDataset, &curDatasetTlvs);
+    ASSERT_EQ(otDatasetSetActiveTlvs(instance, &curDatasetTlvs), OT_ERROR_NONE);
+
+    constexpr uint16_t kSentinelValue = 0x5a5a;
+    ASSERT_EQ(otPlatSettingsSet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN,
+                                reinterpret_cast<const uint8_t *>(&kSentinelValue), sizeof(kSentinelValue)),
+              OT_ERROR_NONE);
+
+    host.SetThreadEnabled(true, nullptr);
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DETACHED);
+
+    // Same channel, network key, and XPANID, but a different PAN ID.
+    otOperationalDataset     updatedDataset = curDataset;
+    otOperationalDatasetTlvs updatedDatasetTlvs;
+    updatedDataset.mPanId = (curDataset.mPanId == 0x1234) ? 0x5678 : 0x1234;
+    otDatasetConvertToTlvs(&updatedDataset, &updatedDatasetTlvs);
+
+    bool    resultReceived = false;
+    otError error          = OT_ERROR_FAILED;
+    host.Join(updatedDatasetTlvs, [&](otError aError, const std::string &) {
+        resultReceived = true;
+        error          = aError;
+    });
+
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 5, [&resultReceived]() { return resultReceived; });
+    EXPECT_TRUE(resultReceived);
+    EXPECT_EQ(error, OT_ERROR_NONE);
+    EXPECT_EQ(otLinkGetPanId(instance), updatedDataset.mPanId);
+
+    uint16_t readValue = 0;
+    uint16_t readLen   = sizeof(readValue);
+    EXPECT_EQ(otPlatSettingsGet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN, 0,
+                                reinterpret_cast<uint8_t *>(&readValue), &readLen),
+              OT_ERROR_NOT_FOUND);
+
+    host.Deinit();
+}
+
+TEST(RcpHostApi, JoinPartialSavedDatasetWhileDetachedErasesPersistentSettings)
+{
+    otbr::MainloopContext mainloop;
+    otbr::Host::RcpHost   host("wpan0", std::vector<const char *>(), /* aBackboneInterfaceName */ "",
+                               /* aDryRun */ false, /* aEnableAutoAttach */ false, /* aDataPath */ "",
+                               /* aDaemonMode */ 0);
+
+    host.Init();
+    otInstance *instance = ot::FakePlatform::CurrentInstance();
+
+    otOperationalDataset     partialDataset;
+    otOperationalDatasetTlvs partialDatasetTlvs;
+    ASSERT_EQ(otDatasetCreateNewNetwork(instance, &partialDataset), OT_ERROR_NONE);
+    partialDataset.mComponents.mIsActiveTimestampPresent = false;
+    otDatasetConvertToTlvs(&partialDataset, &partialDatasetTlvs);
+    ASSERT_EQ(otDatasetSetActiveTlvs(instance, &partialDatasetTlvs), OT_ERROR_NONE);
+
+    constexpr uint16_t kSentinelValue = 0x5a5a;
+    ASSERT_EQ(otPlatSettingsSet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN,
+                                reinterpret_cast<const uint8_t *>(&kSentinelValue), sizeof(kSentinelValue)),
+              OT_ERROR_NONE);
+
+    host.SetThreadEnabled(true, nullptr);
+    ASSERT_EQ(host.GetDeviceRole(), OT_DEVICE_ROLE_DETACHED);
+
+    // Even when TLVs match byte-for-byte, an incomplete active dataset must take the detach path.
+    host.Join(partialDatasetTlvs, nullptr);
+
+    auto sentinelErased = [instance]() {
+        uint16_t readValue = 0;
+        uint16_t readLen   = sizeof(readValue);
+        return otPlatSettingsGet(instance, OT_SETTINGS_KEY_VENDOR_RESERVED_MIN, 0,
+                                 reinterpret_cast<uint8_t *>(&readValue), &readLen) == OT_ERROR_NOT_FOUND;
+    };
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, sentinelErased);
+    EXPECT_TRUE(sentinelErased());
 
     host.Deinit();
 }
