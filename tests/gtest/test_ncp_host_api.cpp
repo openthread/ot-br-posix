@@ -505,6 +505,7 @@ TEST_F(NcpHostApi, LeaveWithEraseWhenAllTidsAreInUse)
     answerErase();
     MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&resultReceived]() { return resultReceived; });
     EXPECT_TRUE(resultReceived);
+    EXPECT_EQ(error, OT_ERROR_BUSY);
 
     // 2. Once the NCP has answered the host traffic, Leave with erase succeeds.
     for (uint8_t header : mFakeInterface.mStreamNetHeaders)
