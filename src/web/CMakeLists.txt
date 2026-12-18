@@ -50,8 +50,6 @@ target_link_libraries(otbr-web PRIVATE
     ${JSONCPP_LIBRARIES}
     otbr-common
     otbr-utils
-    openthread-ftd
-    openthread-posix
     mbedtls
     pthread
 )
