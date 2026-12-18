@@ -155,7 +155,7 @@ private:
 
         bool operator<(const DelayedTask &aOther) const
         {
-            return mDeadline <= aOther.mDeadline || (mDeadline == aOther.mDeadline && mTaskId < aOther.mTaskId);
+            return mDeadline < aOther.mDeadline || (mDeadline == aOther.mDeadline && mTaskId < aOther.mTaskId);
         }
 
         Timepoint GetTimeExecute(void) const { return mDeadline; }
