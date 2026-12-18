@@ -30,6 +30,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <vector>
 
 #include <openthread/dataset.h>
 #include <openthread/openthread-system.h>
@@ -126,6 +127,11 @@ public:
             mLastHeader = header;
             mLastCmd    = cmd;
             mLastKey    = key;
+
+            if (cmd == SPINEL_CMD_PROP_VALUE_SET && key == SPINEL_PROP_STREAM_NET)
+            {
+                mStreamNetHeaders.push_back(header);
+            }
 
             if (cmd == SPINEL_CMD_PROP_VALUE_SET && key == SPINEL_PROP_THREAD_MGMT_SET_PENDING_DATASET_TLVS &&
                 len <= sizeof(mLastSentDatasetTlvs.mTlvs))
@@ -229,6 +235,7 @@ public:
     uint8_t                  mPendingMgmtSetHeader      = 0;
     bool                     mHasPendingMgmtSetResponse = false;
     otOperationalDatasetTlvs mLastSentDatasetTlvs{};
+    std::vector<uint8_t>     mStreamNetHeaders;
 };
 
 class NcpHostApi : public ::testing::Test
@@ -447,4 +454,76 @@ TEST_F(NcpHostApi, ScheduleMigration)
         netKeyChange.mNetworkKey.m8[0] ^= 0x01;
         verifyDisruptiveDelay(netKeyChange);
     }
+}
+
+TEST_F(NcpHostApi, LeaveWithEraseWhenAllTidsAreInUse)
+{
+    otError                                     error          = OT_ERROR_FAILED;
+    bool                                        resultReceived = false;
+    otbr::MainloopContext                       mainloop;
+    otbr::Netif::Dependencies                  &netifDependencies = mNcpHost;
+    const uint8_t                               packet[]          = {0x60, 0x00, 0x00, 0x00};
+    otbr::Host::ThreadHost::AsyncResultReceiver receiver          = [&resultReceived, &error](otError            aError,
+                                                                                     const std::string &aErrorMsg) {
+        OT_UNUSED_VARIABLE(aErrorMsg);
+        resultReceived = true;
+        error          = aError;
+    };
+
+    // The NCP reports that the graceful detach has completed.
+    auto completeDetach = [this](void) {
+        uint8_t        frame[16];
+        spinel_ssize_t packed = spinel_datatype_pack(frame, sizeof(frame), "Cii", SPINEL_HEADER_FLAG,
+                                                     SPINEL_CMD_PROP_VALUE_IS, SPINEL_PROP_NET_LEAVE_GRACEFULLY);
+
+        ASSERT_GT(packed, 0);
+        mFakeInterface.PushRxFrame(frame, static_cast<uint16_t>(packed));
+    };
+
+    // The NCP answers NET_CLEAR, except when it was sent with TID 0 (no response is sent for TID 0).
+    auto answerErase = [this](void) {
+        uint8_t        frame[16];
+        spinel_ssize_t packed;
+
+        if (mFakeInterface.mLastCmd == SPINEL_CMD_NET_CLEAR && SPINEL_HEADER_GET_TID(mFakeInterface.mLastHeader) != 0)
+        {
+            packed = spinel_datatype_pack(frame, sizeof(frame), "Ciii", mFakeInterface.mLastHeader,
+                                          SPINEL_CMD_PROP_VALUE_IS, SPINEL_PROP_LAST_STATUS, SPINEL_STATUS_OK);
+            ASSERT_GT(packed, 0);
+            mFakeInterface.PushRxFrame(frame, static_cast<uint16_t>(packed));
+        }
+    };
+
+    // 1. Host traffic to the NCP holds every free TID when the graceful detach completes.
+    mNcpHost.Leave(/* aEraseDataset */ true, receiver);
+    for (int i = 0; i < 16 && netifDependencies.Ip6Send(packet, sizeof(packet)) == OTBR_ERROR_NONE; i++)
+    {
+    }
+    EXPECT_NE(netifDependencies.Ip6Send(packet, sizeof(packet)), OTBR_ERROR_NONE);
+
+    completeDetach();
+    answerErase();
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&resultReceived]() { return resultReceived; });
+    EXPECT_TRUE(resultReceived);
+
+    // 2. Once the NCP has answered the host traffic, Leave with erase succeeds.
+    for (uint8_t header : mFakeInterface.mStreamNetHeaders)
+    {
+        uint8_t        frame[16];
+        spinel_ssize_t packed = spinel_datatype_pack(frame, sizeof(frame), "Ciii", header, SPINEL_CMD_PROP_VALUE_IS,
+                                                     SPINEL_PROP_LAST_STATUS, SPINEL_STATUS_OK);
+
+        ASSERT_GT(packed, 0);
+        mFakeInterface.PushRxFrame(frame, static_cast<uint16_t>(packed));
+    }
+    mFakeInterface.mStreamNetHeaders.clear();
+
+    error          = OT_ERROR_FAILED;
+    resultReceived = false;
+    mNcpHost.Leave(/* aEraseDataset */ true, receiver);
+    completeDetach();
+    answerErase();
+    MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&resultReceived]() { return resultReceived; });
+    EXPECT_TRUE(resultReceived);
+    EXPECT_EQ(error, OT_ERROR_NONE);
 }
