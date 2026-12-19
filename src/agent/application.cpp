@@ -150,7 +150,9 @@ void Application::Init(const std::string &aRestListenAddress, int aRestListenPor
 
 void Application::Deinit(void)
 {
-    switch (mHost.GetCoprocessorType())
+    CoprocessorType type = mHost.GetCoprocessorType();
+
+    switch (type)
     {
     case OT_COPROCESSOR_RCP:
         DeinitRcpMode();
@@ -164,6 +166,19 @@ void Application::Deinit(void)
     }
 
     mHost.Deinit();
+
+    // Clear platform helpers after `mHost.Deinit()` so `otInstanceFinalize()`
+    // can invoke any teardown hooks while still leaving a clean state if
+    // `Application::Init()` is called again.
+#if OTBR_ENABLE_DNSSD_PLAT
+    mDnssdPlatform.Deinit();
+#endif
+#if OTBR_ENABLE_TREL_DNSSD
+    if (type == OT_COPROCESSOR_RCP && mTrelDnssd != nullptr)
+    {
+        mTrelDnssd->Deinit();
+    }
+#endif
 
 #if OTBR_ENABLE_DBUS_SERVER
     mDBusAgent.Deinit();
@@ -484,11 +499,20 @@ void Application::InitRcpMode(const std::string &aRestListenAddress, int aRestLi
 #if OTBR_ENABLE_DNSSD_DISCOVERY_PROXY
     mDiscoveryProxy->SetEnabled(true);
 #endif
+#if OTBR_ENABLE_OPENWRT || OTBR_ENABLE_REST_SERVER
+    // UBus and REST servers are initialized once and kept running across
+    // Deinit()/Init() cycles; subsequent calls ignore aRestListenAddress and
+    // aRestListenPort.
+    if (!mAreRcpServersInitialized)
+    {
+        mAreRcpServersInitialized = true;
 #if OTBR_ENABLE_OPENWRT
-    mUbusAgent->Init();
+        mUbusAgent->Init();
 #endif
 #if OTBR_ENABLE_REST_SERVER
-    mRestWebServer->Init(aRestListenAddress, aRestListenPort);
+        mRestWebServer->Init(aRestListenAddress, aRestListenPort);
+#endif
+    }
 #endif
 #if OTBR_ENABLE_VENDOR_SERVER
     mVendorServer->Init();
@@ -667,13 +691,18 @@ void Application::DeinitRcpMode(void)
 #if OTBR_ENABLE_DNSSD_DISCOVERY_PROXY
     mDiscoveryProxy->SetEnabled(false);
 #endif
+#if OTBR_ENABLE_BACKBONE_ROUTER
+    mBackboneAgent->Deinit();
+#endif
 #if OTBR_ENABLE_BORDER_AGENT
     mBorderAgent.SetEnabled(false);
     mBorderAgent.Deinit();
 #endif
 #if OTBR_ENABLE_MDNS
-    mMdnsStateSubject.Clear();
+    // Stop publisher before clearing observers so active observers receive
+    // State::kIdle before unregistration.
     mPublisher->Stop();
+    mMdnsStateSubject.Clear();
 #endif
 }
 
@@ -786,13 +815,20 @@ void Application::InitNcpMode(void)
 
 void Application::DeinitNcpMode(void)
 {
+#if OTBR_ENABLE_DNSSD_PLAT
+    mDnssdPlatform.Stop();
+#endif
 #if OTBR_ENABLE_BORDER_AGENT
     mBorderAgent.SetEnabled(false);
     mBorderAgent.Deinit();
     mBorderAgentUdpProxy.Stop();
+#if OTBR_ENABLE_EPSKC
+    mEphemeralKeyUdpProxy.Stop();
 #endif
-#if OTBR_ENABLE_SRP_ADVERTISING_PROXY
+#endif
+#if OTBR_ENABLE_MDNS
     mPublisher->Stop();
+    mMdnsStateSubject.Clear();
 #endif
     mNetif->Deinit();
     mInfraIf->Deinit();

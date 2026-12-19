@@ -194,8 +194,8 @@ DnssdPlatform::DnssdPlatform(Mdns::Publisher &aPublisher)
     : mPublisher(aPublisher)
     , mState(kStateStopped)
     , mRunning(false)
-    , mServiceSubscriptionUpdateTaskPosted(false)
-    , mHostSubscriptionUpdateTaskPosted(false)
+    , mServiceSubscriptionUpdateTaskId(0)
+    , mHostSubscriptionUpdateTaskId(0)
     , mPublisherState(Mdns::Publisher::State::kIdle)
     , mSubscriberId(kInvalidSubscriberId)
 {
@@ -220,6 +220,33 @@ void DnssdPlatform::Stop(void)
     }
 }
 
+void DnssdPlatform::Deinit(void)
+{
+    Stop();
+
+    if (mServiceSubscriptionUpdateTaskId != 0)
+    {
+        mTaskRunner.Cancel(mServiceSubscriptionUpdateTaskId);
+        mServiceSubscriptionUpdateTaskId = 0;
+    }
+
+    if (mHostSubscriptionUpdateTaskId != 0)
+    {
+        mTaskRunner.Cancel(mHostSubscriptionUpdateTaskId);
+        mHostSubscriptionUpdateTaskId = 0;
+    }
+
+    mPublisherState      = Mdns::Publisher::State::kIdle;
+    mStateChangeCallback = nullptr;
+    mServiceBrowsersMap.clear();
+    mServiceResolversMap.clear();
+    mTxtResolversMap.clear();
+    mIpAddrResolversMap.clear();
+    mServiceTypeSubscriptions.clear();
+    mServiceNameSubscriptions.clear();
+    mHostSubscriptions.clear();
+}
+
 void DnssdPlatform::UpdateState(void)
 {
     if (mRunning && (mPublisherState == Mdns::Publisher::State::kReady))
@@ -235,6 +262,7 @@ void DnssdPlatform::UpdateState(void)
 
         mState = kStateStopped;
         mPublisher.RemoveSubscriptionCallbacks(mSubscriberId);
+        mSubscriberId = kInvalidSubscriberId;
     }
 
     if (mStateChangeCallback)
@@ -606,7 +634,7 @@ void DnssdPlatform::ExecuteServiceSubscriptionUpdate(void)
     std::set<ServiceTypeSubscription> serviceTypeSubscriptions;
     std::set<ServiceNameSubscription> serviceNameSubscriptions;
 
-    mServiceSubscriptionUpdateTaskPosted = false;
+    mServiceSubscriptionUpdateTaskId = 0;
 
     AddSubscriptions(mServiceBrowsersMap, serviceTypeSubscriptions);
     AddSubscriptions(mServiceResolversMap, serviceNameSubscriptions);
@@ -662,10 +690,10 @@ void DnssdPlatform::ExecuteServiceSubscriptionUpdate(void)
 
 void DnssdPlatform::PostServiceSubscriptionUpdateTask(void)
 {
-    if (!mServiceSubscriptionUpdateTaskPosted)
+    if (mServiceSubscriptionUpdateTaskId == 0)
     {
-        mTaskRunner.Post([this](void) { this->ExecuteServiceSubscriptionUpdate(); });
-        mServiceSubscriptionUpdateTaskPosted = true;
+        mServiceSubscriptionUpdateTaskId =
+            mTaskRunner.Post(Milliseconds::zero(), [this](void) { this->ExecuteServiceSubscriptionUpdate(); });
     }
 }
 
@@ -673,7 +701,7 @@ void DnssdPlatform::ExecuteHostSubscriptionUpdate(void)
 {
     std::set<HostSubscription> hostSubscriptions;
 
-    mHostSubscriptionUpdateTaskPosted = false;
+    mHostSubscriptionUpdateTaskId = 0;
 
     AddSubscriptions(mIpAddrResolversMap, hostSubscriptions);
 
@@ -703,10 +731,10 @@ void DnssdPlatform::ExecuteHostSubscriptionUpdate(void)
 
 void DnssdPlatform::PostHostSubscriptionUpdateTask(void)
 {
-    if (!mHostSubscriptionUpdateTaskPosted)
+    if (mHostSubscriptionUpdateTaskId == 0)
     {
-        mTaskRunner.Post([this](void) { this->ExecuteHostSubscriptionUpdate(); });
-        mHostSubscriptionUpdateTaskPosted = true;
+        mHostSubscriptionUpdateTaskId =
+            mTaskRunner.Post(Milliseconds::zero(), [this](void) { this->ExecuteHostSubscriptionUpdate(); });
     }
 }
 
