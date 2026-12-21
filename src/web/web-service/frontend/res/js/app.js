@@ -190,21 +190,19 @@
                     }
                 });
             }
-            if (index == 6) {
-                $scope._svgDrawn = undefined; // Reset the flag so graph will show up instantly
-                // Discover devices upon loading the Topology panel
-                await $scope.updateDeviceCollection().catch((error) => {
-                    console.error(`Error discovering the network: ${JSON.stringify(error)}`);
-                });
-
-                await $scope.dataInit();
-                await $scope.showTopology();
-            }
             if (index == 7) {
                 $scope.refreshEpskcStatus();
                 startEpskcStatusPoll();
             } else {
                 stopEpskcStatusPoll();
+            }
+            if (index == 6) {
+                await $scope.showTopology({ discover: true });
+            } else if ($scope.isTopologyLoading) {
+                topologyRefreshToken += 1;
+                $scope.isTopologyLoading = false;
+                $scope.graphisReady = true;
+                $scope.$applyAsync();
             }
         };
 
@@ -603,20 +601,118 @@
             }
         });
 
+        var TOPOLOGY_TLV_STORAGE_KEY = 'otbr.web.topology.tlvSelection';
+        var TOPOLOGY_TLV_CHECKBOX_KEYS = [
+            'mode',
+            'connectivity',
+            'route',
+            'leaderData',
+            'networkData',
+            'ipv6Addresses',
+            'macCounters',
+            'batteryLevel',
+            'supplyVoltage',
+            'childTable',
+            'channelPages',
+            'maxChildTimeout',
+            'lDevIdSubject',
+            'iDevIdCert',
+            'eui',
+            'threadVersion',
+            'vendorName',
+            'vendorModel',
+            'vendorSwVersion',
+            'threadStackVersion',
+            'children',
+            'childIpv6Addresses',
+            'routerNeighbors',
+            'mleCounters'
+        ];
+        var TOPOLOGY_ALLOWED_REQUEST_TLVS = new Set(['extAddress', 'rloc16', 'timeout'].concat(TOPOLOGY_TLV_CHECKBOX_KEYS));
+        var ACTION_POLL_INTERVAL_MS = 500;
+        var ACTION_POLL_GRACE_MS = 5000;
+        var ACTION_DISCOVERY_INITIAL_DELAY_MS = 200;
+        var ACTION_DIAG_INITIAL_DELAY_MS = 100;
+        var ACTION_HTTP_TIMEOUT_MS = 10000;
+        var topologyRefreshToken = 0;
+        var topologyForce = null;
+
+        var stopTopologyForce = function() {
+            if (topologyForce && typeof topologyForce.stop === 'function') {
+                topologyForce.stop();
+            }
+            topologyForce = null;
+        };
+
+        $scope.$on('$destroy', function() {
+            topologyRefreshToken += 1;
+            stopTopologyForce();
+            if (typeof d3 !== 'undefined') {
+                d3.select('body').selectAll('.tooltip').remove();
+            }
+        });
+
+        var formatHttpError = function(error) {
+            if (!error) {
+                return 'unknown error';
+            }
+            if (typeof error === 'string') {
+                return error;
+            }
+            if (typeof error.status === 'number') {
+                if (error.status <= 0) {
+                    return 'network error';
+                }
+                var detail = error.data && (error.data.detail || error.data.title);
+                return detail ? ('HTTP ' + error.status + ' (' + detail + ')') : ('HTTP ' + error.status);
+            }
+            if (error.message) {
+                return error.message;
+            }
+            return 'request failed';
+        };
+
+        var isRouterDiagEntry = function(diagOfNode) {
+            if (!diagOfNode || typeof diagOfNode !== 'object') {
+                return false;
+            }
+            if (diagOfNode.routerId !== undefined && diagOfNode.routerId !== null && diagOfNode.routerId !== '') {
+                return true;
+            }
+            if (diagOfNode.rloc16 !== undefined && diagOfNode.rloc16 !== null) {
+                var rlocNum = (typeof diagOfNode.rloc16 === 'number')
+                    ? diagOfNode.rloc16
+                    : parseInt(diagOfNode.rloc16, 16);
+                if (!Number.isNaN(rlocNum) && (rlocNum & 0x1ff) === 0) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
         // Basic information line
         $scope.basicInfo = {
             'networkName' : 'Unknown',
             'leaderData'  :{'leaderRouterId' : 'Unknown'}
-        }
+        };
         // Num of router calculated by diagnostic
         $scope.NumOfRouter = 'Unknown';
 
         // Diagnostic information for detailed display
         $scope.nodeDetailInfo = 'Unknown';
         // For response of Diagnostic
-        $scope.networksDiagInfo = '';
+        $scope.networksDiagInfo = [];
         $scope.deviceList = '';
         $scope.graphisReady = false;
+        $scope.isTopologyLoading = false;
+        $scope.hasTopologyGraph = false;
+        $scope.topologyStatus = {
+            summary: '',
+            isStale: false,
+            isPartial: false,
+            hasError: false,
+            warnings: []
+        };
         $scope.detailList = {
             'extAddress': { 'title': true, 'content': true },
             'rloc16': { 'title': true, 'content': true },
@@ -646,51 +742,126 @@
             'childIpv6Addresses': { 'title': false, 'content': false },
             'mleCounters': { 'title': false, 'content': false }
         };
-        
+
+        $scope.loadTlvSelection = function() {
+            try {
+                if (typeof window === 'undefined' || !window.localStorage) {
+                    return;
+                }
+                var raw = window.localStorage.getItem(TOPOLOGY_TLV_STORAGE_KEY);
+                if (!raw) {
+                    return;
+                }
+                var saved = JSON.parse(raw);
+                if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+                    return;
+                }
+                TOPOLOGY_TLV_CHECKBOX_KEYS.forEach(function(key) {
+                    if (Object.prototype.hasOwnProperty.call(saved, key) &&
+                        typeof saved[key] === 'boolean' &&
+                        $scope.detailList[key]) {
+                        $scope.detailList[key].title = saved[key];
+                    }
+                });
+            } catch (error) {
+                console.warn(`Failed to load TLV selection from localStorage: ${formatHttpError(error)}`);
+            }
+        };
+
+        $scope.saveTlvSelection = function() {
+            try {
+                if (typeof window === 'undefined' || !window.localStorage) {
+                    return;
+                }
+                var selection = {};
+                TOPOLOGY_TLV_CHECKBOX_KEYS.forEach(function(key) {
+                    if ($scope.detailList[key]) {
+                        selection[key] = Boolean($scope.detailList[key].title);
+                    }
+                });
+                window.localStorage.setItem(TOPOLOGY_TLV_STORAGE_KEY, JSON.stringify(selection));
+            } catch (error) {
+                console.warn(`Failed to save TLV selection to localStorage: ${formatHttpError(error)}`);
+            }
+        };
+
+        $scope.loadTlvSelection();
+
         $scope.graphInfo = {
             'nodes': [],
             'links': []
-        }
+        };
 
         $scope.dataInit = async function() {
-            let response;
-        
-            $http.get(window.location.protocol + '//' + $scope.ipAddr + '/api/node', {
+            try {
+                const response = await $http.get(window.location.protocol + '//' + $scope.ipAddr + '/api/node', {
                     headers: {
                         'Accept': 'application/json'
+                    },
+                    timeout: ACTION_HTTP_TIMEOUT_MS
+                });
+                const data = response?.data;
+                if (!data || typeof data !== 'object') {
+                    return;
+                }
+                const basicInfo = angular.copy(data);
+                if (basicInfo.rloc16 !== undefined && basicInfo.rloc16 !== null) {
+                    const rlocHex = $scope.intToHexString(basicInfo.rloc16, 4);
+                    if (rlocHex) {
+                        basicInfo.rloc16 = '0x' + rlocHex;
                     }
-            })
-            .then(function(response) {
-                $scope.basicInfo = response.data;
-                console.log($scope.basicInfo?.networkName);
-                console.log($scope.basicInfo?.leaderData?.leaderRouterId);
-                $scope.basicInfo.rloc16 = $scope.intToHexString($scope.basicInfo?.rloc16, 4);
-                $scope.basicInfo.leaderData.leaderRouterId = '0x' + $scope.intToHexString($scope.basicInfo?.leaderData?.leaderRouterId, 2);
-            })
-            .catch(function(error) {
-                console.warn(`Failed getting api/node: ${error}.`);
-            });
-        }
+                }
+                if (basicInfo.leaderData &&
+                    basicInfo.leaderData.leaderRouterId !== undefined &&
+                    basicInfo.leaderData.leaderRouterId !== null) {
+                    const leaderHex = $scope.intToHexString(basicInfo.leaderData.leaderRouterId, 2);
+                    if (leaderHex) {
+                        basicInfo.leaderData.leaderRouterId = '0x' + leaderHex;
+                    }
+                }
+                $scope.basicInfo = basicInfo;
+            } catch (error) {
+                console.warn(`Failed getting api/node: ${formatHttpError(error)}.`);
+            }
+        };
         $scope.isObject = function(obj) {
             return !!obj && obj.constructor === Object;
-        }
+        };
         $scope.isArray = function(arr) {
             return !!arr && arr.constructor === Array;
-        }
+        };
 
         $scope.clickList = function(key) {
-            $scope.detailList[key]['content'] = !$scope.detailList[key]['content']
-        }
+            $scope.detailList[key]['content'] = !$scope.detailList[key]['content'];
+        };
 
-        $scope.intToHexString = function(num, len){
-            var value;
-            value  = num.toString(16);
-            
-            while( value.length < len ){
-                value = '0' + value;
+        $scope.intToHexString = function(num, len) {
+            if (num === undefined || num === null) {
+                return '';
             }
-            return value;
-        }
+
+            var value = '';
+            if (typeof num === 'string') {
+                var trimmed = num.trim();
+                if (/^0x[0-9a-f]+$/i.test(trimmed)) {
+                    value = trimmed.slice(2).toLowerCase().replace(/^0+(?=.)/, '');
+                } else if (/^[0-9a-f]+$/i.test(trimmed)) {
+                    value = trimmed.toLowerCase().replace(/^0+(?=.)/, '');
+                } else {
+                    return '';
+                }
+            } else if (typeof num === 'number') {
+                if (!Number.isFinite(num) || num < 0) {
+                    return '';
+                }
+                value = Math.trunc(num).toString(16);
+            } else {
+                return '';
+            }
+
+            var targetLen = (typeof len === 'number' && len > 0) ? len : 0;
+            return value.padStart(targetLen, '0');
+        };
 
         // Body for POST request to /actions endpoint for network discovery assuming to expect 16 devices
         $scope.RequestBodyUpdateDeviceCollectionDefault = {
@@ -705,7 +876,7 @@
                     }
                 }
             ]
-        }
+        };
 
         // Body for POST request to /actions endpoint with given deviceCount
         // deviceCount does not limit the items in device collection but may stop discovery before exceeding retries or timeout
@@ -713,7 +884,7 @@
             var Body = angular.copy($scope.RequestBodyUpdateDeviceCollectionDefault);
             Body.data[0].attributes.deviceCount = deviceCount;
             return Body;
-        }
+        };
 
         // Body for POST request to /actions endpoint with default TLVs
         $scope.RequestBodyDefault = {
@@ -727,351 +898,905 @@
                     }
                 }
             ]
-        }
+        };
 
         // Body for POST request to /actions endpoint for fetching device diagnostic
-        $scope.RequestBody = {}
+        $scope.RequestBody = {};
 
         // Returns request body for given destination
         $scope.createRequestBody = function(destination) {
             var Body = angular.copy($scope.RequestBody);
             Body.data[0].attributes.destination = destination;
             return Body;
-        }
+        };
 
         // Add TLV to request body
         $scope.updateRequestBody = function() {
             $scope.RequestBody = angular.copy($scope.RequestBodyDefault);
 
-            // Iterate over each key in detailList to check which TLVs should be included in the request body
             Object.keys($scope.detailList).forEach(function(key) {
-                if ($scope.detailList[key].title === true) {
+                if (TOPOLOGY_ALLOWED_REQUEST_TLVS.has(key) && $scope.detailList[key]?.title === true) {
                     $scope.RequestBody.data[0].attributes.types.push(key);
                 }
             });
-        }
+        };
 
         // Sleep for given time
         $scope.sleep = async function(ms) {
             return new Promise(resolve => setTimeout(resolve, ms));
-        }
+        };
+
+        $scope.getAction = async function(actionId) {
+            if (!actionId) {
+                return { status: null, resultIds: [], error: 'missing action id' };
+            }
+
+            try {
+                const response = await $http.get(
+                    window.location.protocol + '//' + $scope.ipAddr + '/api/actions/' + encodeURIComponent(actionId),
+                    {
+                        headers: {
+                            'Accept': 'application/vnd.api+json'
+                        },
+                        timeout: ACTION_HTTP_TIMEOUT_MS
+                    }
+                );
+                const item = response?.data?.data;
+                const status = item?.attributes?.status;
+                const relData = item?.relationships?.result?.data;
+                const resultIds = [];
+                if (Array.isArray(relData)) {
+                    relData.forEach(function(entry) {
+                        if (entry && entry.id) {
+                            resultIds.push(entry.id);
+                        }
+                    });
+                } else if (relData && relData.id) {
+                    resultIds.push(relData.id);
+                }
+                return { status: status, resultIds: resultIds, error: null };
+            } catch (error) {
+                const detail = formatHttpError(error);
+                console.warn(`Failed to get action status for id ${actionId}: ${detail}`);
+                return { status: null, resultIds: [], error: detail };
+            }
+        };
 
         // GET request to check action status
         $scope.getActionStatus = async function(action_id) {
+            const action = await $scope.getAction(action_id);
+            return action.status;
+        };
 
-            const response = await $http.get(window.location.protocol + '//' + $scope.ipAddr + '/api/actions/' + action_id, {
-                headers: {
-                    'Accept': 'application/vnd.api+json'
+        var pollAction = async function(actionId, timeoutSec, isCancelled) {
+            if (!actionId) {
+                return { status: 'error', resultIds: [], error: 'missing action id' };
+            }
+
+            const timeoutMs = (typeof timeoutSec === 'number' && timeoutSec > 0 ? timeoutSec : 10) * 1000;
+            const maxDurationMs = timeoutMs + ACTION_POLL_GRACE_MS;
+            const maxPolls = Math.max(1, Math.ceil(maxDurationMs / ACTION_POLL_INTERVAL_MS)) + 1;
+            const deadline = Date.now() + maxDurationMs;
+
+            for (let poll = 0; poll < maxPolls; poll++) {
+                if (isCancelled && isCancelled()) {
+                    return { status: 'cancelled', resultIds: [], error: null };
                 }
-            }).catch(function(error) {
-                console.warn(`Failed to get action status for id ${action_id}: ${error.status}`);
-            });
 
-            return response.data?.data?.attributes?.status;
-        }
-
-        // POST action to update device collection and check action status until completed
-        $scope.updateDeviceCollection = async function( deviceCount = 16 ) {
-            let shouldRetry = false;
-            let retries = 0;
-
-            console.log("discover network ...");  // Debugging log message
-            do {
-                // start discovery task
-                const postResponse = await $http.post(window.location.protocol + '//' + $scope.ipAddr + '/api/actions', $scope.createRequestBodyUpdateDeviceCollection(deviceCount), {
-                    headers: {
-                        'Content-Type': 'application/vnd.api+json',
-                        'Accept': 'application/vnd.api+json'
-                    }
-                });
-
-                let action_id = postResponse?.data?.data?.[0]?.id;
-                console.log("action_id:", action_id);
-
-                // Polling of action status
-                let time = 0.0;
-                await $scope.sleep(200);
-                shouldRetry = false;
-                while (true) {
-                    const status = await $scope.getActionStatus(action_id);
-                    if (status === "completed") {
-                        console.log("Completed action in %fs (id: %s)", time, action_id);
-                        break; // Exit the loop if the action is completed
-                    }
-                    if ((status === "stopped") || (status === undefined)) {
-                        console.log("Oops... Action stopped (id: %s)", action_id);
-                        retries += 1;
-                        if (retries > 2) {
-                            console.log("Exceed max retries, stop discovery");
-                            shouldRetry = false;
-                        }
-                        else {
-                            console.log("Retry discovery ...");
-                            shouldRetry = true;
-                        }
-
-                        break; // Break out to retry the POST request
-                    }
-                    await $scope.sleep(500);
-                    time += 0.5;
+                const action = await $scope.getAction(actionId);
+                if (isCancelled && isCancelled()) {
+                    return { status: 'cancelled', resultIds: [], error: null };
                 }
-            } while (shouldRetry);
-        }
+
+                if (action.error) {
+                    return { status: 'http_error', resultIds: [], error: action.error };
+                }
+
+                switch (action.status) {
+                    case 'completed':
+                        return { status: 'completed', resultIds: action.resultIds, error: null };
+                    case 'stopped':
+                        return { status: 'stopped', resultIds: [], error: 'action stopped' };
+                    case 'failed':
+                        return { status: 'failed', resultIds: [], error: 'action failed' };
+                    case 'pending':
+                    case 'active':
+                        if (poll + 1 >= maxPolls || Date.now() >= deadline) {
+                            return { status: 'timeout', resultIds: [], error: 'timed out while ' + action.status };
+                        }
+                        await $scope.sleep(ACTION_POLL_INTERVAL_MS);
+                        break;
+                    default:
+                        return { status: 'error', resultIds: [], error: 'unexpected status: ' + String(action.status) };
+                }
+            }
+
+            return { status: 'timeout', resultIds: [], error: 'polling timed out' };
+        };
+
+        // POST action to update device collection and poll until terminal state or deadline
+        $scope.updateDeviceCollection = async function(deviceCount = 16, isCancelled = null) {
+            const maxAttempts = 2;
+            const discoveryTimeoutSec = $scope.RequestBodyUpdateDeviceCollectionDefault.data[0].attributes.timeout;
+
+            console.log("discover network ...");
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                if (isCancelled && isCancelled()) {
+                    return { ok: false, status: 'cancelled', error: null };
+                }
+
+                let postResponse;
+                try {
+                    postResponse = await $http.post(
+                        window.location.protocol + '//' + $scope.ipAddr + '/api/actions',
+                        $scope.createRequestBodyUpdateDeviceCollection(deviceCount),
+                        {
+                            headers: {
+                                'Content-Type': 'application/vnd.api+json',
+                                'Accept': 'application/vnd.api+json'
+                            },
+                            timeout: ACTION_HTTP_TIMEOUT_MS
+                        }
+                    );
+                } catch (error) {
+                    const detail = formatHttpError(error);
+                    console.warn(`Failed to start network discovery: ${detail}`);
+                    return { ok: false, status: 'http_error', error: detail };
+                }
+
+                if (isCancelled && isCancelled()) {
+                    return { ok: false, status: 'cancelled', error: null };
+                }
+
+                const actionItem = postResponse?.data?.data?.[0];
+                const actionId = actionItem?.id;
+                const initialStatus = actionItem?.attributes?.status;
+                console.log("action_id:", actionId);
+
+                if (!actionId) {
+                    return { ok: false, status: 'error', error: 'missing action id' };
+                }
+                if (initialStatus === 'completed') {
+                    return { ok: true, status: 'completed', error: null };
+                }
+                if (initialStatus === 'failed') {
+                    return { ok: false, status: 'failed', error: 'action failed' };
+                }
+                if (initialStatus === 'stopped') {
+                    if (attempt + 1 < maxAttempts) {
+                        continue;
+                    }
+                    return { ok: false, status: 'stopped', error: 'action stopped' };
+                }
+
+                await $scope.sleep(ACTION_DISCOVERY_INITIAL_DELAY_MS);
+                const pollResult = await pollAction(actionId, discoveryTimeoutSec, isCancelled);
+                if (pollResult.status === 'cancelled') {
+                    return { ok: false, status: 'cancelled', error: null };
+                }
+                if (pollResult.status === 'completed') {
+                    console.log("Completed discovery action (id: %s)", actionId);
+                    return { ok: true, status: 'completed', error: null };
+                }
+                if (pollResult.status === 'stopped' && attempt + 1 < maxAttempts) {
+                    console.log("Retry discovery ...");
+                    continue;
+                }
+                return { ok: false, status: pollResult.status, error: pollResult.error };
+            }
+
+            return { ok: false, status: 'stopped', error: 'action stopped' };
+        };
 
         // GET device collection
-        $scope.fetchDevices = async function () {
-            const response = await $http.get(window.location.protocol + '//' + $scope.ipAddr + '/api/devices', {
-                headers: {
-                    'Accept': 'application/json'
-                }
-            })
-            .catch(function(error) {
-                console.warn(`Get device collection failed with a ${error.status} error.`);
-            });
-            console.log("Devices:", response.data);
-            return response.data;
-        }
-
-        // POST request to cause action that fetches device diagnostic, then poll action status until completed
-        $scope.fetchDeviceDiagnostic = async function(device_id) {
-            let shouldRetry = false;
-            let retries = 0;
-
-            do {
-                // Fetch device diagnostics
-                const postResponse = await $http.post(window.location.protocol + '//' + $scope.ipAddr + '/api/actions', $scope.createRequestBody(device_id), {
+        $scope.fetchDevices = async function() {
+            try {
+                const response = await $http.get(window.location.protocol + '//' + $scope.ipAddr + '/api/devices', {
                     headers: {
-                        'Content-Type': 'application/vnd.api+json',
-                        'Accept': 'application/vnd.api+json'
-                    }
-                })
-                .catch((error) => {   
-                    console.error(`Error posting to actions endpoint: ${error}`);
+                        'Accept': 'application/json'
+                    },
+                    timeout: ACTION_HTTP_TIMEOUT_MS
                 });
-
-                let action_id = postResponse?.data?.data?.[0]?.id;
-                console.log("action_id:", action_id);
-
-                // Polling of action status
-                let time = 0.0;
-                await $scope.sleep(Math.random()*250); // Random wait to avoid multiple requests at the same time
-                shouldRetry = false;
-                while (true) {
-                    const status = await $scope.getActionStatus(action_id);
-                    if (status === "completed") {
-                        console.log("Completed action in %fs (id: %s)", time, device_id);
-                        break; // Exit the loop if the action is completed
-                    }
-                    if ((status === "stopped") || (status === undefined)) {
-                        console.log("Oops... Action stopped (id: %s)", device_id);
-                        retries += 1;
-                        if (retries > 2) {
-                            console.log("Exceed max retries, stop collecting diagnostic from device id: %s", device_id);
-                            shouldRetry = false;
-                        }
-                        else {
-                            console.log("Retry collecting diagnostic from device id: %s", device_id);
-                            shouldRetry = true;
-                        }
-
-                        break; // Break out to retry the POST request
-                    }
-                    await $scope.sleep(500);
-                    time += 0.5;
+                if (!Array.isArray(response?.data)) {
+                    return { devices: null, error: 'invalid /api/devices response' };
                 }
-            } while (shouldRetry);  
-        }
-
-        $scope.fetchDiagnosticsForDevices = async function(devices) {
-            // Create an array of promises for each device diagnostic fetch
-            let promises = devices.map(async (device) => {
-                let device_id = device.extAddress; // Assume each device has a unique 'id'
-                if (device.role !== "child") { // Ignore child diagnostics
-                    await $scope.fetchDeviceDiagnostic(device_id); // Fetch diagnostic for each device
-                }
-            });
-
-            // Wait for all promises to resolve (all diagnostics to be fetched)
-            await Promise.all(promises);
+                console.log("Devices:", response.data);
+                return { devices: response.data, error: null };
+            } catch (error) {
+                const detail = formatHttpError(error);
+                console.warn(`Get device collection failed: ${detail}.`);
+                return { devices: null, error: detail };
+            }
         };
 
-        // Deduplicate node entries based on "extAddress" and only retain newest entries
-        $scope.dedupNetworksDiagEntries = function() {
-            const networksDiagInfoDedup = Object.values($scope.networksDiagInfo.reduce((acc, entry) => {
-                const extAddress = entry.extAddress;
-                const createdDate = entry.created;
-            
-                // If no entry exists for this extAddress, or the current entry is newer, update the accumulator
-                if (!acc[extAddress] || new Date(createdDate) > new Date(acc[extAddress].created)) {
-                    acc[extAddress] = entry;
+        $scope.fetchDiagnosticEntry = async function(diagnosticId) {
+            try {
+                const response = await $http.get(
+                    window.location.protocol + '//' + $scope.ipAddr + '/api/diagnostics/' + encodeURIComponent(diagnosticId),
+                    {
+                        headers: {
+                            'Accept': 'application/json'
+                        },
+                        timeout: ACTION_HTTP_TIMEOUT_MS
+                    }
+                );
+                if (!response?.data || typeof response.data !== 'object' || Array.isArray(response.data)) {
+                    return { entry: null, error: 'invalid diagnostic response' };
                 }
-            
-                return acc;
-            }, {}));
-
-            return networksDiagInfoDedup;
-        }
-
-        // Upon pressing the Reload button
-        $scope.reloadGraph = function() {
-            $scope._svgDrawn = undefined; // Reset the flag so graph will show up instantly
-            $scope.showTopology();
+                return { entry: response.data, error: null };
+            } catch (error) {
+                const detail = formatHttpError(error);
+                console.warn(`Failed to get diagnostic entry ${diagnosticId}: ${detail}`);
+                return { entry: null, error: detail };
+            }
         };
 
-        // Behaviour upon pressing show Topology menu
-        $scope.showTopology = async function() {
-            console.log("show topology...");  // Debugging log message
+        // Request JSON:API so entries carry attributes.created timestamps for newest-entry selection.
+        $scope.fetchDiagnosticFallback = async function(deviceId) {
+            try {
+                const response = await $http.get(
+                    window.location.protocol + '//' + $scope.ipAddr + '/api/diagnostics',
+                    {
+                        headers: {
+                            'Accept': 'application/vnd.api+json'
+                        },
+                        timeout: ACTION_HTTP_TIMEOUT_MS
+                    }
+                );
+                let items = null;
+                if (Array.isArray(response?.data?.data)) {
+                    items = response.data.data.map(function(item) {
+                        return (item && item.attributes && typeof item.attributes === 'object') ? item.attributes : null;
+                    });
+                } else if (Array.isArray(response?.data)) {
+                    items = response.data;
+                }
+                if (!Array.isArray(items)) {
+                    return { entry: null, error: 'invalid /api/diagnostics response' };
+                }
+                const target = String(deviceId).toLowerCase();
+                let matched = null;
+                for (let i = 0; i < items.length; i++) {
+                    const item = items[i];
+                    if (item && typeof item === 'object' && item.extAddress &&
+                        String(item.extAddress).toLowerCase() === target) {
+                        if (!matched) {
+                            matched = item;
+                        } else {
+                            const prevTime = Date.parse(matched.created);
+                            const curTime = Date.parse(item.created);
+                            if (!Number.isNaN(curTime)) {
+                                if (Number.isNaN(prevTime) || curTime >= prevTime) {
+                                    matched = item;
+                                }
+                            } else if (Number.isNaN(prevTime)) {
+                                matched = item;
+                            }
+                        }
+                    }
+                }
+                if (!matched) {
+                    return { entry: null, error: 'no diagnostic entry returned' };
+                }
+                return { entry: matched, error: null };
+            } catch (error) {
+                const detail = formatHttpError(error);
+                console.warn(`Fallback GET /api/diagnostics failed for ${deviceId}: ${detail}`);
+                return { entry: null, error: detail };
+            }
+        };
 
-            $scope.graphisReady = false;
-            $scope.graphInfo = {
+        $scope.fetchDeviceDiagnostic = async function(device_id, isCancelled = null) {
+            if (isCancelled && isCancelled()) {
+                return { deviceId: device_id, ok: false, status: 'cancelled', diagEntries: [], warning: null };
+            }
+
+            const diagTimeoutSec = $scope.RequestBody?.data?.[0]?.attributes?.timeout ||
+                $scope.RequestBodyDefault.data[0].attributes.timeout;
+
+            let postResponse;
+            try {
+                postResponse = await $http.post(
+                    window.location.protocol + '//' + $scope.ipAddr + '/api/actions',
+                    $scope.createRequestBody(device_id),
+                    {
+                        headers: {
+                            'Content-Type': 'application/vnd.api+json',
+                            'Accept': 'application/vnd.api+json'
+                        },
+                        timeout: ACTION_HTTP_TIMEOUT_MS
+                    }
+                );
+            } catch (error) {
+                const detail = formatHttpError(error);
+                console.error(`Error posting diagnostic action for ${device_id}: ${detail}`);
+                return {
+                    deviceId: device_id,
+                    ok: false,
+                    status: 'http_error',
+                    diagEntries: [],
+                    warning: 'Router ' + device_id + ': failed to start diagnostic task (' + detail + ')'
+                };
+            }
+
+            if (isCancelled && isCancelled()) {
+                return { deviceId: device_id, ok: false, status: 'cancelled', diagEntries: [], warning: null };
+            }
+
+            const actionItem = postResponse?.data?.data?.[0];
+            const actionId = actionItem?.id;
+            const initialStatus = actionItem?.attributes?.status;
+            console.log("action_id:", actionId);
+
+            if (!actionId) {
+                return {
+                    deviceId: device_id,
+                    ok: false,
+                    status: 'error',
+                    diagEntries: [],
+                    warning: 'Router ' + device_id + ': missing action id in response'
+                };
+            }
+
+            if (initialStatus === 'failed' || initialStatus === 'stopped') {
+                return {
+                    deviceId: device_id,
+                    ok: false,
+                    status: initialStatus,
+                    diagEntries: [],
+                    warning: 'Router ' + device_id + ': diagnostic task ' + initialStatus
+                };
+            }
+
+            if (initialStatus !== 'completed') {
+                await $scope.sleep(ACTION_DIAG_INITIAL_DELAY_MS);
+            }
+
+            const pollResult = await pollAction(actionId, diagTimeoutSec, isCancelled);
+            if (pollResult.status === 'cancelled') {
+                return { deviceId: device_id, ok: false, status: 'cancelled', diagEntries: [], warning: null };
+            }
+
+            if (pollResult.status !== 'completed') {
+                let warning;
+                if (pollResult.status === 'stopped' || pollResult.status === 'failed') {
+                    warning = 'Router ' + device_id + ': diagnostic task ' + pollResult.status;
+                } else if (pollResult.status === 'timeout') {
+                    warning = 'Router ' + device_id + ': diagnostic polling ' + pollResult.error;
+                } else if (pollResult.status === 'http_error') {
+                    warning = 'Router ' + device_id + ': status check failed (' + pollResult.error + ')';
+                } else {
+                    warning = 'Router ' + device_id + ': ' + (pollResult.error || 'diagnostic task error');
+                }
+                return { deviceId: device_id, ok: false, status: pollResult.status, diagEntries: [], warning: warning };
+            }
+
+            // Fetch each action's diagnostic entry by UUID to avoid disturbing shared /api/diagnostics state.
+            if (pollResult.resultIds.length > 0) {
+                const entries = [];
+                let lastError = null;
+                for (let i = 0; i < pollResult.resultIds.length; i++) {
+                    if (isCancelled && isCancelled()) {
+                        return { deviceId: device_id, ok: false, status: 'cancelled', diagEntries: [], warning: null };
+                    }
+                    const entryResult = await $scope.fetchDiagnosticEntry(pollResult.resultIds[i]);
+                    if (entryResult.entry) {
+                        entries.push(entryResult.entry);
+                    } else if (entryResult.error) {
+                        lastError = entryResult.error;
+                    }
+                }
+                if (entries.length > 0) {
+                    return { deviceId: device_id, ok: true, status: 'completed', diagEntries: entries, warning: null };
+                }
+                return {
+                    deviceId: device_id,
+                    ok: false,
+                    status: 'http_error',
+                    diagEntries: [],
+                    warning: 'Router ' + device_id + ': failed to fetch diagnostic result (' + (lastError || 'empty result') + ')'
+                };
+            }
+
+            // Fallback when a completed action omits relationships.result.data.id.
+            const fallbackResult = await $scope.fetchDiagnosticFallback(device_id);
+            if (isCancelled && isCancelled()) {
+                return { deviceId: device_id, ok: false, status: 'cancelled', diagEntries: [], warning: null };
+            }
+            if (fallbackResult.entry) {
+                return { deviceId: device_id, ok: true, status: 'completed', diagEntries: [fallbackResult.entry], warning: null };
+            }
+            return {
+                deviceId: device_id,
+                ok: false,
+                status: 'missing_result',
+                diagEntries: [],
+                warning: 'Router ' + device_id + ': ' + (fallbackResult.error || 'no diagnostic entry returned')
+            };
+        };
+
+        // Serialize per-router diagnostic tasks because backend NetworkDiagHandler is single-flight
+        // and each queued action's timeout starts when POST /api/actions is accepted.
+        $scope.fetchDiagnosticsForDevices = async function(devices, isCancelled = null) {
+            const outcomes = [];
+            const diagEntries = [];
+            const seenExtAddresses = new Set();
+
+            if (!Array.isArray(devices)) {
+                return { totalRouters: 0, succeededRouters: 0, outcomes: outcomes, diagEntries: diagEntries, warnings: [] };
+            }
+
+            const targetDevices = [];
+            for (let i = 0; i < devices.length; i++) {
+                const device = devices[i];
+                if (!device || !device.extAddress || device.role === 'child') {
+                    continue;
+                }
+                const normalizedExt = String(device.extAddress).toLowerCase();
+                if (seenExtAddresses.has(normalizedExt)) {
+                    continue;
+                }
+                seenExtAddresses.add(normalizedExt);
+                targetDevices.push(device);
+            }
+
+            for (let i = 0; i < targetDevices.length; i++) {
+                if (isCancelled && isCancelled()) {
+                    break;
+                }
+                const outcome = await $scope.fetchDeviceDiagnostic(targetDevices[i].extAddress, isCancelled);
+                if (outcome.status === 'cancelled') {
+                    break;
+                }
+                outcomes.push(outcome);
+                if (outcome.ok && Array.isArray(outcome.diagEntries)) {
+                    for (let j = 0; j < outcome.diagEntries.length; j++) {
+                        diagEntries.push(outcome.diagEntries[j]);
+                    }
+                }
+            }
+
+            const succeededRouters = outcomes.filter(function(o) { return o.ok; }).length;
+            const warnings = outcomes
+                .filter(function(o) { return !o.ok && o.warning; })
+                .map(function(o) { return o.warning; });
+
+            return {
+                totalRouters: targetDevices.length,
+                succeededRouters: succeededRouters,
+                outcomes: outcomes,
+                diagEntries: diagEntries,
+                warnings: warnings
+            };
+        };
+
+        // Deduplicate node entries based on "extAddress" and retain newest entries
+        $scope.dedupNetworksDiagEntries = function(entries) {
+            const source = Array.isArray(entries) ? entries : $scope.networksDiagInfo;
+            if (!Array.isArray(source)) {
+                return [];
+            }
+            const acc = {};
+            for (let i = 0; i < source.length; i++) {
+                const entry = source[i];
+                if (!entry || typeof entry !== 'object') {
+                    continue;
+                }
+                let key = null;
+                if (entry.extAddress) {
+                    key = 'ext:' + String(entry.extAddress).toLowerCase();
+                } else {
+                    const rlocHex = $scope.intToHexString(entry.rloc16, 4);
+                    if (rlocHex) {
+                        key = 'rloc:' + rlocHex;
+                    }
+                }
+                if (!key) {
+                    continue;
+                }
+                if (!acc[key]) {
+                    acc[key] = entry;
+                } else {
+                    const prevTime = Date.parse(acc[key].created);
+                    const curTime = Date.parse(entry.created);
+                    if (!Number.isNaN(curTime)) {
+                        if (Number.isNaN(prevTime) || curTime >= prevTime) {
+                            acc[key] = entry;
+                        }
+                    } else if (Number.isNaN(prevTime)) {
+                        acc[key] = entry;
+                    }
+                }
+            }
+            return Object.values(acc);
+        };
+
+        var buildTopologyData = function(diagEntries) {
+            var graphInfo = {
                 'nodes': [],
                 'links': []
             };
-            
-            // Consider TLV checkboxes
-            $scope.updateRequestBody();
+            var nodeMap = {};
+            var routerLinkKeys = new Set();
+            var normalizedEntries = [];
+            var routerCount = 0;
+            var count = 0;
+            var previousSelectedRloc = ($scope.nodeDetailInfo && typeof $scope.nodeDetailInfo === 'object')
+                ? $scope.nodeDetailInfo.rloc16
+                : null;
+            var previousSelectedExt = ($scope.nodeDetailInfo && typeof $scope.nodeDetailInfo === 'object')
+                ? $scope.nodeDetailInfo.extAddress
+                : null;
+            var basicInfoRloc = ($scope.basicInfo && typeof $scope.basicInfo === 'object')
+                ? $scope.basicInfo.rloc16
+                : null;
+            var basicInfoLeaderId = ($scope.basicInfo && $scope.basicInfo.leaderData && $scope.basicInfo.leaderData.leaderRouterId)
+                ? $scope.basicInfo.leaderData.leaderRouterId
+                : null;
 
-            // Fetch the list of devices
-            const devices = await $scope.fetchDevices();
+            if (!Array.isArray(diagEntries)) {
+                return { graphInfo: graphInfo, numOfRouter: 0, nodeDetailInfo: 'Unknown' };
+            }
 
-            // Delete diagnostics entries
-            await $http.delete(window.location.protocol + '//' + $scope.ipAddr + '/api/diagnostics').then(function(response) {
-                console.log(`Deleted diagnostics status ${response.status}`);
-            });
-
-            // Loop over each device and fetch diagnostics
-            await $scope.fetchDiagnosticsForDevices(devices);
-
-            // Fetch the list of device diagnostics
-            const getResponse = await $http.get(window.location.protocol + '//' + $scope.ipAddr + '/api/diagnostics', {
-                headers: {
-                    'Accept': 'application/json'
+            for (var i = 0; i < diagEntries.length; i++) {
+                var rawNode = diagEntries[i];
+                if (!rawNode || typeof rawNode !== 'object') {
+                    continue;
                 }
-            });
-            $scope.networksDiagInfo = getResponse.data;
+                var diagOfNode = angular.copy(rawNode);
 
-            // Once all diagnostics have been fetched
-            console.log('networksDiagInfo:', $scope.networksDiagInfo);
+                if (diagOfNode.rloc16 !== undefined && diagOfNode.rloc16 !== null) {
+                    var rlocHex = $scope.intToHexString(diagOfNode.rloc16, 4);
+                    diagOfNode.rloc16 = rlocHex ? ('0x' + rlocHex) : null;
+                }
 
-            // Remove duplicate entries
-            $scope.networksDiagInfo = $scope.dedupNetworksDiagEntries();
-            console.log('networksDiagInfo after dedup:', $scope.networksDiagInfo);
-    
-            // Build Topology based on networksDiagInfo and render Graph
-            $scope.buildTopology();
-            $scope.drawGraph();
+                var routerIdHex = '';
+                if (diagOfNode.routerId !== undefined && diagOfNode.routerId !== null) {
+                    routerIdHex = $scope.intToHexString(diagOfNode.routerId, 2);
+                }
+                if (!routerIdHex && diagOfNode.rloc16) {
+                    var parsedRloc = parseInt(diagOfNode.rloc16, 16);
+                    if (!Number.isNaN(parsedRloc) && (parsedRloc & 0x1ff) === 0) {
+                        routerIdHex = $scope.intToHexString(parsedRloc >> 10, 2);
+                    }
+                }
 
-            console.log("Graph rendered");
+                if (!diagOfNode.rloc16 && routerIdHex) {
+                    var parsedRouterId = parseInt(routerIdHex, 16);
+                    if (!Number.isNaN(parsedRouterId)) {
+                        diagOfNode.rloc16 = '0x' + ((parsedRouterId << 10) >>> 0).toString(16).padStart(4, '0');
+                    }
+                }
+
+                var hasNodeLeaderInfo = typeof diagOfNode.isLeader === 'boolean';
+                if (diagOfNode.leaderData && typeof diagOfNode.leaderData === 'object' &&
+                    diagOfNode.leaderData.leaderRouterId !== undefined &&
+                    diagOfNode.leaderData.leaderRouterId !== null) {
+                    var leaderRouterIdHex = $scope.intToHexString(diagOfNode.leaderData.leaderRouterId, 2);
+                    if (leaderRouterIdHex) {
+                        if (routerIdHex) {
+                            hasNodeLeaderInfo = true;
+                            diagOfNode.isLeader = (routerIdHex === leaderRouterIdHex);
+                        }
+                        diagOfNode.leaderData.leaderRouterId = '0x' + leaderRouterIdHex;
+                    }
+                }
+
+                if (routerIdHex) {
+                    diagOfNode.routerId = '0x' + routerIdHex;
+                    if (!hasNodeLeaderInfo && basicInfoLeaderId && diagOfNode.routerId === basicInfoLeaderId) {
+                        diagOfNode.isLeader = true;
+                    }
+                } else if (diagOfNode.routerId !== undefined) {
+                    delete diagOfNode.routerId;
+                }
+
+                if (diagOfNode.route && Array.isArray(diagOfNode.route.routeData)) {
+                    for (var r = 0; r < diagOfNode.route.routeData.length; r++) {
+                        var linkNode = diagOfNode.route.routeData[r];
+                        if (linkNode && linkNode.routeId !== undefined && linkNode.routeId !== null) {
+                            var routeIdHex = $scope.intToHexString(linkNode.routeId, 2);
+                            if (routeIdHex) {
+                                linkNode.routeId = '0x' + routeIdHex;
+                            }
+                        }
+                    }
+                }
+
+                normalizedEntries.push(diagOfNode);
+            }
+
+            var matchedLocalNode = null;
+            var matchedPreviousNode = null;
+            for (var j = 0; j < normalizedEntries.length; j++) {
+                var node = normalizedEntries[j];
+                if (!isRouterDiagEntry(node) || !node.rloc16 || (node.rloc16 in nodeMap)) {
+                    continue;
+                }
+
+                nodeMap[node.rloc16] = count;
+                node.role = (node.isLeader === true) ? 'Leader' : 'Router';
+                graphInfo.nodes.push(node);
+
+                if (basicInfoRloc && node.rloc16 === basicInfoRloc) {
+                    matchedLocalNode = node;
+                }
+                if ((previousSelectedExt && node.extAddress === previousSelectedExt) ||
+                    (previousSelectedRloc && node.rloc16 === previousSelectedRloc)) {
+                    matchedPreviousNode = node;
+                }
+
+                count += 1;
+            }
+
+            routerCount = count;
+
+            var selectedNodeDetail;
+            if (matchedPreviousNode) {
+                selectedNodeDetail = matchedPreviousNode;
+            } else if (matchedLocalNode) {
+                selectedNodeDetail = matchedLocalNode;
+            } else if (graphInfo.nodes.length > 0) {
+                selectedNodeDetail = graphInfo.nodes[0];
+            } else {
+                selectedNodeDetail = 'Unknown';
+            }
+
+            for (var k = 0; k < routerCount; k++) {
+                var routerNode = graphInfo.nodes[k];
+                var src = nodeMap[routerNode.rloc16];
+
+                if (routerNode.route && Array.isArray(routerNode.route.routeData)) {
+                    for (var m = 0; m < routerNode.route.routeData.length; m++) {
+                        var routeEntry = routerNode.route.routeData[m];
+                        if (!routeEntry || routeEntry.routeId === undefined || routeEntry.routeId === null) {
+                            continue;
+                        }
+                        var peerRouterId = parseInt(routeEntry.routeId, 16);
+                        if (Number.isNaN(peerRouterId)) {
+                            continue;
+                        }
+                        var peerRloc = '0x' + ((peerRouterId << 10) >>> 0).toString(16).padStart(4, '0');
+                        if (peerRloc in nodeMap) {
+                            var dist = nodeMap[peerRloc];
+                            if (src !== dist) {
+                                var linkKey = Math.min(src, dist) + ':' + Math.max(src, dist);
+                                if (!routerLinkKeys.has(linkKey)) {
+                                    routerLinkKeys.add(linkKey);
+                                    graphInfo.links.push({
+                                        'source': src,
+                                        'target': dist,
+                                        'weight': 1,
+                                        'type': 0,
+                                        'linkInfo': {
+                                            'inQuality': routeEntry.linkQualityIn,
+                                            'outQuality': routeEntry.linkQualityOut
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (var k2 = 0; k2 < routerCount; k2++) {
+                var parentNode = graphInfo.nodes[k2];
+                var parentSrc = nodeMap[parentNode.rloc16];
+
+                if (Array.isArray(parentNode.childTable)) {
+                    var parentRlocNum = parseInt(parentNode.rloc16, 16);
+                    if (!Number.isNaN(parentRlocNum)) {
+                        for (var c = 0; c < parentNode.childTable.length; c++) {
+                            var childInfo = parentNode.childTable[c];
+                            if (!childInfo || !Number.isInteger(childInfo.childId) ||
+                                childInfo.childId <= 0 || childInfo.childId > 0x1ff) {
+                                continue;
+                            }
+                            var rlocOfChild = ((parentRlocNum + childInfo.childId) >>> 0).toString(16).padStart(4, '0');
+                            var childRloc = '0x' + rlocOfChild;
+                            if (childRloc in nodeMap) {
+                                continue;
+                            }
+                            var child = {
+                                'rloc16': childRloc,
+                                'routerId': parentNode.routerId,
+                                'role': 'Child'
+                            };
+                            nodeMap[childRloc] = count;
+                            graphInfo.nodes.push(child);
+                            graphInfo.links.push({
+                                'source': parentSrc,
+                                'target': count,
+                                'weight': 1,
+                                'type': 1,
+                                'linkInfo': {
+                                    'timeout': childInfo.timeout,
+                                    'mode': childInfo.mode
+                                }
+                            });
+                            count += 1;
+                        }
+                    }
+                }
+            }
+
+            return {
+                graphInfo: graphInfo,
+                numOfRouter: routerCount,
+                nodeDetailInfo: selectedNodeDetail
+            };
+        };
+
+        // Upon pressing the Reload button
+        $scope.reloadGraph = function() {
+            if ($scope.isTopologyLoading) {
+                return;
+            }
+            return $scope.showTopology();
+        };
+
+        // Behaviour upon pressing show Topology menu or Reload
+        $scope.showTopology = async function(options) {
+            const shouldDiscover = Boolean(options && options.discover);
+            const refreshToken = ++topologyRefreshToken;
+            const isCancelled = function() {
+                return refreshToken !== topologyRefreshToken;
+            };
+            const hadPreviousGraph = Boolean(
+                $scope.hasTopologyGraph &&
+                $scope.graphInfo &&
+                Array.isArray($scope.graphInfo.nodes) &&
+                $scope.graphInfo.nodes.length > 0
+            );
+            const warnings = [];
+
+            console.log("show topology...");
+
+            $scope.isTopologyLoading = true;
+            $scope.graphisReady = false;
+            $scope.$applyAsync();
+
+            try {
+                if (shouldDiscover) {
+                    try {
+                        const discoveryResult = await $scope.updateDeviceCollection(16, isCancelled);
+                        if (isCancelled()) {
+                            return;
+                        }
+                        if (discoveryResult && !discoveryResult.ok && discoveryResult.error) {
+                            warnings.push('Network discovery incomplete (' + discoveryResult.error + ').');
+                        }
+                    } catch (discoveryError) {
+                        if (isCancelled()) {
+                            return;
+                        }
+                        const detail = formatHttpError(discoveryError);
+                        console.error(`Error discovering the network: ${detail}`);
+                        warnings.push('Network discovery failed (' + detail + ').');
+                    }
+                }
+
+                await $scope.dataInit();
+                if (isCancelled()) {
+                    return;
+                }
+
+                $scope.updateRequestBody();
+
+                const devicesResult = await $scope.fetchDevices();
+                if (isCancelled()) {
+                    return;
+                }
+
+                if (devicesResult.error) {
+                    $scope.topologyStatus = {
+                        summary: hadPreviousGraph
+                            ? ('Showing stale topology: failed to fetch devices (' + devicesResult.error + ').')
+                            : ('Failed to load topology: could not fetch devices (' + devicesResult.error + ').'),
+                        isStale: hadPreviousGraph,
+                        isPartial: false,
+                        hasError: true,
+                        warnings: warnings
+                    };
+                    if (!hadPreviousGraph) {
+                        $scope.hasTopologyGraph = false;
+                        $scope.NumOfRouter = 0;
+                    }
+                    return;
+                }
+
+                const fetchResult = await $scope.fetchDiagnosticsForDevices(devicesResult.devices, isCancelled);
+                if (isCancelled()) {
+                    return;
+                }
+
+                const allWarnings = warnings.concat(fetchResult.warnings);
+                const freshEntries = $scope.dedupNetworksDiagEntries(fetchResult.diagEntries);
+                const built = buildTopologyData(freshEntries);
+
+                if (built.graphInfo.nodes.length > 0) {
+                    $scope.networksDiagInfo = freshEntries;
+                    $scope.graphInfo = built.graphInfo;
+                    $scope.NumOfRouter = built.numOfRouter;
+                    $scope.nodeDetailInfo = built.nodeDetailInfo;
+                    $scope.hasTopologyGraph = true;
+                    $scope.drawGraph();
+
+                    const totalRouters = fetchResult.totalRouters;
+                    const loadedRouters = built.numOfRouter;
+                    const isPartial = loadedRouters < totalRouters;
+                    const routerWord = totalRouters === 1 ? 'router' : 'routers';
+                    let summary = 'Loaded ' + loadedRouters + ' of ' + totalRouters + ' ' + routerWord + '.';
+                    if (isPartial) {
+                        summary = 'Loaded ' + loadedRouters + ' of ' + totalRouters + ' ' + routerWord + ' (partial results).';
+                    }
+                    $scope.topologyStatus = {
+                        summary: summary,
+                        isStale: false,
+                        isPartial: isPartial,
+                        hasError: false,
+                        warnings: allWarnings
+                    };
+                    console.log("Graph rendered");
+                } else {
+                    const routerWord = fetchResult.totalRouters === 1 ? 'router' : 'routers';
+                    const reason = fetchResult.totalRouters === 0
+                        ? 'no routers found in device list'
+                        : ('loaded 0 of ' + fetchResult.totalRouters + ' ' + routerWord);
+                    $scope.topologyStatus = {
+                        summary: hadPreviousGraph
+                            ? ('Showing stale topology: ' + reason + '.')
+                            : ('Failed to load topology: ' + reason + '.'),
+                        isStale: hadPreviousGraph,
+                        isPartial: false,
+                        hasError: true,
+                        warnings: allWarnings
+                    };
+                    if (!hadPreviousGraph) {
+                        $scope.networksDiagInfo = [];
+                        $scope.graphInfo = { 'nodes': [], 'links': [] };
+                        $scope.NumOfRouter = 0;
+                        $scope.nodeDetailInfo = 'Unknown';
+                        $scope.hasTopologyGraph = false;
+                        $scope.drawGraph();
+                    }
+                }
+            } catch (error) {
+                if (isCancelled()) {
+                    return;
+                }
+                const detail = formatHttpError(error);
+                console.error(`Failed to refresh topology: ${detail}`);
+                $scope.topologyStatus = {
+                    summary: hadPreviousGraph
+                        ? ('Showing stale topology: refresh error (' + detail + ').')
+                        : ('Failed to load topology: ' + detail + '.'),
+                    isStale: hadPreviousGraph,
+                    isPartial: false,
+                    hasError: true,
+                    warnings: warnings
+                };
+                if (!hadPreviousGraph) {
+                    $scope.hasTopologyGraph = false;
+                }
+            } finally {
+                if (!isCancelled()) {
+                    $scope.isTopologyLoading = false;
+                    $scope.graphisReady = true;
+                    $scope.$applyAsync();
+                }
+            }
         };
 
         // Build Topology by populating $scope.graphInfo based on $scope.networksDiagInfo
         $scope.buildTopology = function() {
-            var nodeMap = {};
-            var count, src, dist, rloc, child, rlocOfParent, rlocOfChild, diagOfNode, linkNode, childInfo;
-
-            // Ensure consistent routerID and rloc16 across all nodes
-            for (diagOfNode of $scope.networksDiagInfo){
-                if ('leaderData' in diagOfNode) {
-                    if (diagOfNode['routerId'] === diagOfNode['leaderData']['leaderRouterId']) {
-                        diagOfNode['isLeader'] = true;
-                    }
-                    diagOfNode['leaderData']['leaderRouterId'] = '0x' + $scope.intToHexString(diagOfNode['leaderData']['leaderRouterId'],2);
-                }
-                diagOfNode['routerId'] = '0x' + $scope.intToHexString(diagOfNode['routerId'], 2);
-
-                if ('route' in diagOfNode) { // Router is connected to network
-                    for (linkNode of diagOfNode['route']['routeData']){
-                        linkNode['routeId'] = '0x' + $scope.intToHexString(linkNode['routeId'], 2);
-                    }
-                }
-            }
-            
-            // Count nodes
-            count = 0;
-            // Populate router nodes list
-            for (diagOfNode of $scope.networksDiagInfo) {
-                if ('childTable' in diagOfNode) { // node is a router
-
-                    rloc = diagOfNode['rloc16'];
-                    nodeMap[rloc] = count;
-                    
-                    if (diagOfNode['isLeader'] == true) {
-                        diagOfNode['role'] = 'Leader';
-                    } else {
-                        diagOfNode['role'] = 'Router';
-                    }
-
-                    $scope.graphInfo.nodes.push(diagOfNode); 
-                    
-                    if (diagOfNode['rloc16'] === $scope.basicInfo.rloc16) {
-                        $scope.nodeDetailInfo = diagOfNode
-                    }
-                    count = count + 1;
-                }
-            }
-            // Num of Router is based on the diagnostic information
-            $scope.NumOfRouter = count;
-            
-            // Index for a second loop
-            src = 0;
-            // Construct links 
-            for (diagOfNode of $scope.networksDiagInfo) {
-                if ('childTable' in diagOfNode) { // node is a router
-                    // Link between routers
-                    for (linkNode of diagOfNode['route']['routeData']) {
-                        rloc = `0x` + (parseInt(linkNode['routeId'], 16) << 10).toString(16).padStart(4, '0');
-                        if (rloc in nodeMap) {
-                            dist = nodeMap[rloc];
-                            if (src < dist) {
-                                $scope.graphInfo.links.push({
-                                    'source': src,
-                                    'target': dist,
-                                    'weight': 1,
-                                    'type': 0,
-                                    'linkInfo': {
-                                        'inQuality': linkNode['linkQualityIn'],
-                                        'outQuality': linkNode['linkQualityOut']
-                                    }
-                                });
-                            }
-                        }
-                    }
-
-                    // Link between router and child 
-                    for (childInfo of diagOfNode['childTable']) {
-                        child = {};
-                        rlocOfParent = diagOfNode['rloc16']
-                        rlocOfChild = (parseInt(diagOfNode['rloc16'], 16) + childInfo['childId']).toString(16);
-                        rlocOfChild = rlocOfChild.padStart(4, '0'); // Padding to ensure 4-character hex string
-
-                        src = nodeMap[rlocOfParent];
-                        
-                        child['rloc16'] = '0x' + rlocOfChild;
-                        child['routerId'] = diagOfNode['routerId'];
-                        nodeMap[rlocOfChild] = count;
-                        child['role'] = 'Child';
-                        $scope.graphInfo.nodes.push(child);
-                        $scope.graphInfo.links.push({
-                            'source': src,
-                            'target': count,
-                            'weight': 1,
-                            'type': 1,
-                            'linkInfo': {
-                                'timeout': childInfo['timeout'],
-                                'mode': childInfo['mode']
-                            }
-
-                        });
-
-                        count = count + 1;
-                    }
-                }
-                src = src + 1;
-            }
-
+            var built = buildTopologyData($scope.networksDiagInfo);
+            $scope.graphInfo = built.graphInfo;
+            $scope.NumOfRouter = built.numOfRouter;
+            $scope.nodeDetailInfo = built.nodeDetailInfo;
             console.log("graphInfo:", $scope.graphInfo);
-
-        }
+        };
         
 
         $scope.updateDetailLabel = function() {
@@ -1091,12 +1816,27 @@
 
         // Draw SVG
         $scope.drawGraph = function() {
-            var json, svg, tooltip, force;
+            var json, svg, svgLegend, tooltip, force;
             var scale, len;
-            
+            var graphElement = document.getElementById('topograph');
+
             console.log("D3: updating SVG");
 
-            document.getElementById('topograph').innerHTML = '';
+            stopTopologyForce();
+            if (typeof d3 === 'undefined') {
+                return;
+            }
+            d3.select('body').selectAll('.tooltip').remove();
+
+            if (!graphElement) {
+                return;
+            }
+            graphElement.innerHTML = '';
+
+            if (!$scope.graphInfo || !Array.isArray($scope.graphInfo.nodes) || $scope.graphInfo.nodes.length === 0) {
+                return;
+            }
+
             scale = $scope.graphInfo.nodes.length;
             len = 50 * Math.sqrt(scale) + 200;
 
@@ -1207,6 +1947,7 @@
                 .nodes(json.nodes)
                 .links(json.links)
                 .start();
+            topologyForce = force;
             
             // Define color scale for errorRate
             var colorScale = d3.scale.linear()
@@ -1219,9 +1960,17 @@
                 .attr('class', 'link')
                 // Color-grade based on errorRate
                 .style('stroke', function(item) {
-                    const target = item.source?.routerNeighbors?.find(neighbor => neighbor.rloc16 === item.target.rloc16) || null;
-                    //console.log(target);
-                    if (target && target["frameErrorRate"] >= $scope.thresholdFrameErrorRate/100) {
+                    const targetHex = $scope.intToHexString(item.target?.rloc16, 4);
+                    const target = (targetHex && Array.isArray(item.source?.routerNeighbors))
+                        ? (item.source.routerNeighbors.find(neighbor => {
+                            if (!neighbor || typeof neighbor !== 'object') {
+                                return false;
+                            }
+                            const neighborHex = $scope.intToHexString(neighbor.rloc16, 4);
+                            return neighborHex !== '' && neighborHex === targetHex;
+                        }) || null)
+                        : null;
+                    if (target && target.frameErrorRate >= $scope.thresholdFrameErrorRate/100) {
                         return colorScale(target.frameErrorRate);
                     } else {
                         return '#908484'; // Default color
@@ -1328,7 +2077,7 @@
                     d3.select(this)
                         .style('stroke', '#f39191')
                         .style('stroke-width', '1px');
-                    $scope.$apply(function() {
+                    $scope.$applyAsync(function() {
                         $scope.nodeDetailInfo = item;
                     });
                 });
@@ -1364,7 +2113,7 @@
                     d3.select(this)
                         .style('stroke', '#f39191')
                         .style('stroke-width', '1px');
-                    $scope.$apply(function() {
+                    $scope.$applyAsync(function() {
                         $scope.nodeDetailInfo = item;
                     });
                 });
@@ -1378,13 +2127,6 @@
                     return 'translate(' + item.x + ',' + item.y + ')';
                 });
             });
-
-            $scope.graphisReady = true;
-            if (typeof $scope._svgDrawn === 'undefined') {
-                $scope.$apply(); // Force reload of SVG element only once to speed up initial display.
-                $scope._svgDrawn = true;
-            }
-
-        }
+        };
     };
 })();
