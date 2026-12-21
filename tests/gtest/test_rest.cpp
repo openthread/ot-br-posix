@@ -43,6 +43,7 @@
 #include <openthread/dataset_ftd.h>
 #include <openthread/ip6.h>
 #include <openthread/link.h>
+#include <openthread/mesh_diag.h>
 #include <openthread/message.h>
 #include <openthread/netdiag.h>
 #include <openthread/thread.h>
@@ -145,27 +146,66 @@ protected:
 
     void SetWaitingSingleRequestState(Seconds aTimeout, std::chrono::steady_clock::time_point aStartTime)
     {
-        GetDiagHandler().mIsDiscoveryRequest    = false;
-        GetDiagHandler().mIsMulticastRequest    = false;
-        GetDiagHandler().mTimeout               = aStartTime + aTimeout;
-        GetDiagHandler().mTimeLastAttempt       = aStartTime;
-        GetDiagHandler().mRequestStartTime      = aStartTime;
-        GetDiagHandler().mMaxRetries            = 1;
-        GetDiagHandler().mRetries               = 1;
-        GetDiagHandler().mDiagReqTlvs[0]        = OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS;
-        GetDiagHandler().mDiagReqTlvs[1]        = OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS;
-        GetDiagHandler().mDiagReqTlvsCount      = 2;
-        GetDiagHandler().mRequestState          = NetworkDiagHandler::RequestState::kWaiting;
-        GetDiagHandler().mDiagQueryRequestState = NetworkDiagHandler::RequestState::kDone;
+        GetDiagHandler().mIsDiscoveryRequest     = false;
+        GetDiagHandler().mIsMulticastRequest     = false;
+        GetDiagHandler().mDiagGetRequestInFlight = true;
+        GetDiagHandler().mTimeout                = aStartTime + aTimeout;
+        GetDiagHandler().mTimeLastAttempt        = aStartTime;
+        GetDiagHandler().mRequestStartTime       = aStartTime;
+        GetDiagHandler().mMaxRetries             = 1;
+        GetDiagHandler().mRetries                = 1;
+        GetDiagHandler().mDiagReqTlvs[0]         = OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS;
+        GetDiagHandler().mDiagReqTlvs[1]         = OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS;
+        GetDiagHandler().mDiagReqTlvsCount       = 2;
+        GetDiagHandler().mRequestState           = NetworkDiagHandler::RequestState::kWaiting;
+        GetDiagHandler().mDiagQueryRequestState  = NetworkDiagHandler::RequestState::kDone;
     }
 
     void SetRequestTimeout(std::chrono::steady_clock::time_point aTimeout) { GetDiagHandler().mTimeout = aTimeout; }
 
+    void SetTimeLastAttempt(std::chrono::steady_clock::time_point aTime) { GetDiagHandler().mTimeLastAttempt = aTime; }
+
     void SetRequestIp6Address(const otIp6Address &aAddress) { GetDiagHandler().mIp6address = aAddress; }
+
+    using RequestState = NetworkDiagHandler::RequestState;
+
+    RequestState GetRequestState() const { return GetDiagHandler().mRequestState; }
+
+    RequestState GetDiagQueryRequestState() const { return GetDiagHandler().mDiagQueryRequestState; }
+
+    uint8_t GetRetries() const { return GetDiagHandler().mRetries; }
+
+    uint8_t GetMaxRetries() const { return GetDiagHandler().mMaxRetries; }
+
+    bool IsDiagGetRequestInFlight() const { return GetDiagHandler().mDiagGetRequestInFlight; }
+
+    uint16_t GetCoapQueueCount() const
+    {
+        otBufferInfo info = {};
+        otMessageGetBufferInfo(GetInstance(), &info);
+        return info.mCoapQueue.mNumMessages;
+    }
 
     void InvokeDiagnosticResponseHandler(otError aError, const otMessage *aMessage, const otMessageInfo *aMessageInfo)
     {
         GetDiagHandler().DiagnosticResponseHandler(aError, aMessage, aMessageInfo);
+    }
+
+    void InvokeMeshChildTableResponseHandler(otError aError, const otMeshDiagChildEntry *aChildEntry)
+    {
+        GetDiagHandler().MeshChildTableResponseHandler(aError, aChildEntry);
+    }
+
+    void InvokeMeshChildIp6AddrResponseHandler(otError                    aError,
+                                               uint16_t                   aChildRloc16,
+                                               otMeshDiagIp6AddrIterator *aIterator)
+    {
+        GetDiagHandler().MeshChildIp6AddrResponseHandler(aError, aChildRloc16, aIterator);
+    }
+
+    void InvokeMeshRouterNeighborsResponseHandler(otError aError, const otMeshDiagRouterNeighborEntry *aNeighborEntry)
+    {
+        GetDiagHandler().MeshRouterNeighborsResponseHandler(aError, aNeighborEntry);
     }
 
     static std::string Ip6AddressToString(const otIp6Address &aAddress)
@@ -1672,6 +1712,710 @@ TEST_F(RestNetworkDiagTest, MulticastHandlerCollectsMultipleRespondersAndEnforce
         cJSON_Delete(mpJson);
         cJSON_Delete(mpReq);
     }
+}
+
+// 14. Unicast getNetworkDiagnosticTask sends only 1 DIAG_GET.req (no immediate retry on tick 0) and completes
+//     immediately when DIAG_GET.rsp legitimately omits unsupported/optional TLVs, unblocking queued peers.
+TEST_F(RestNetworkDiagTest, UnicastDiagCompletesImmediatelyWhenOptionalTlvsOmitted)
+{
+    const uint16_t     peerRloc16 = otThreadGetRloc16(GetInstance()) ^ 0x0400;
+    const otExtAddress peerExt    = {{0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11}};
+
+    otIp6Address peerRlocAddr   = *otThreadGetRloc(GetInstance());
+    peerRlocAddr.mFields.m16[7] = htons(peerRloc16);
+
+    char peerRlocHex[8];
+    snprintf(peerRlocHex, sizeof(peerRlocHex), "0x%04x", peerRloc16);
+
+    const std::vector<std::string> requestedTypes = {
+        "extAddress", "rloc16",      "route",           "childTable",    "connectivity",
+        "vendorName", "vendorModel", "vendorSwVersion", "lDevIdSubject", "iDevIdCert",
+    };
+
+    cJSON *req1 = BuildNetworkDiagnosticActionRequest(peerRlocHex, "rloc", /* aTimeoutSec */ 10, requestedTypes);
+    cJSON *req2 = BuildNetworkDiagnosticActionRequest(GetSelfRlocHexString(), "rloc", /* aTimeoutSec */ 10,
+                                                      {"extAddress", "rloc16"});
+    ASSERT_NE(req1, nullptr);
+    ASSERT_NE(req2, nullptr);
+
+    const uint16_t coapBefore = GetCoapQueueCount();
+
+    std::string actionId1;
+    std::string actionId2;
+    ASSERT_EQ(mServices->GetActionsList().CreateAction(req1, actionId1), OT_ERROR_NONE);
+    cJSON_Delete(req1);
+
+    actions::BasicActions *action1 = mServices->GetActionsList().GetItem(actionId1);
+    ASSERT_NE(action1, nullptr);
+
+    // Start action1 first so action2 deterministically queues behind it regardless of UUID hash order.
+    mServices->GetActionsList().UpdateAllActions();
+    ASSERT_EQ(action1->GetStatus(), actions::kActionStatusActive);
+
+    ASSERT_EQ(mServices->GetActionsList().CreateAction(req2, actionId2), OT_ERROR_NONE);
+    cJSON_Delete(req2);
+
+    actions::BasicActions *action2 = mServices->GetActionsList().GetItem(actionId2);
+    ASSERT_NE(action2, nullptr);
+
+    mServices->GetActionsList().UpdateAllActions();
+    ASSERT_EQ(action1->GetStatus(), actions::kActionStatusActive);
+    ASSERT_EQ(action2->GetStatus(), actions::kActionStatusPending);
+    EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+    EXPECT_EQ(GetRetries(), 0U);
+    EXPECT_TRUE(IsDiagGetRequestInFlight());
+
+    // Immediate Process() call and even a call after >500ms must not send duplicate retries while confirmable
+    // DIAG_GET.req is still in flight.
+    ProcessDiagHandler();
+    EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+    EXPECT_EQ(GetRetries(), 0U);
+    EXPECT_TRUE(IsDiagGetRequestInFlight());
+
+    SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::milliseconds(500));
+    ProcessDiagHandler();
+    EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+    EXPECT_EQ(GetRetries(), 0U);
+    EXPECT_TRUE(IsDiagGetRequestInFlight());
+
+    {
+        MainloopContext ctx = {};
+        ctx.mTimeout.tv_sec = 60;
+        mServices->Update(ctx);
+        EXPECT_GT(ctx.mTimeout.tv_sec, 5);
+        EXPECT_LE(ctx.mTimeout.tv_sec, 10);
+    }
+
+    // Peer responds with only EXT_ADDRESS, SHORT_ADDRESS, CONNECTIVITY, ROUTE, and CHILD_TABLE (omitting vendor* and
+    // CCM TLVs).
+    const uint8_t payload[] = {
+        OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS,
+        8,
+        peerExt.m8[0],
+        peerExt.m8[1],
+        peerExt.m8[2],
+        peerExt.m8[3],
+        peerExt.m8[4],
+        peerExt.m8[5],
+        peerExt.m8[6],
+        peerExt.m8[7],
+        OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS,
+        2,
+        static_cast<uint8_t>(peerRloc16 >> 8),
+        static_cast<uint8_t>(peerRloc16 & 0xff),
+        OT_NETWORK_DIAGNOSTIC_TLV_CONNECTIVITY,
+        10,
+        0,
+        1,
+        0,
+        0,
+        1,
+        1,
+        2,
+        0x05,
+        0x00,
+        1,
+        OT_NETWORK_DIAGNOSTIC_TLV_ROUTE,
+        10,
+        1,
+        0x80,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x00,
+        OT_NETWORK_DIAGNOSTIC_TLV_CHILD_TABLE,
+        0,
+    };
+    otMessage *msg = otIp6NewMessage(GetInstance(), nullptr);
+    ASSERT_NE(msg, nullptr);
+    ASSERT_EQ(otMessageAppend(msg, payload, sizeof(payload)), OT_ERROR_NONE);
+
+    otMessageInfo msgInfo = {};
+    msgInfo.mPeerAddr     = peerRlocAddr;
+    InvokeDiagnosticResponseHandler(OT_ERROR_NONE, msg, &msgInfo);
+    otMessageFree(msg);
+
+    EXPECT_FALSE(IsDiagGetRequestInFlight());
+
+    // Mainloop Update() should request immediate wakeup now that DIAG_GET.rsp has arrived.
+    {
+        MainloopContext ctx = {};
+        ctx.mTimeout.tv_sec = 60;
+        mServices->Update(ctx);
+        EXPECT_EQ(ctx.mTimeout.tv_sec, 0);
+        EXPECT_EQ(ctx.mTimeout.tv_usec, 0);
+    }
+
+    // Process() completes action1 immediately without waiting for the 10-second timeout.
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRequestState(), RequestState::kDone);
+    EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+
+    mServices->GetActionsList().UpdateAllActions();
+    ASSERT_EQ(action1->GetStatus(), actions::kActionStatusCompleted);
+
+    cJSON *actionJson = cJSON_Parse(action1->ToJsonApiItem({}).c_str());
+    ASSERT_NE(actionJson, nullptr);
+    cJSON *rel      = cJSON_GetObjectItemCaseSensitive(actionJson, "relationships");
+    cJSON *result   = (rel != nullptr) ? cJSON_GetObjectItemCaseSensitive(rel, "result") : nullptr;
+    cJSON *data     = (result != nullptr) ? cJSON_GetObjectItemCaseSensitive(result, "data") : nullptr;
+    cJSON *resultId = (data != nullptr) ? cJSON_GetObjectItemCaseSensitive(data, "id") : nullptr;
+    ASSERT_TRUE(cJSON_IsString(resultId));
+
+    BasicDiagnostics *diagItem = mServices->GetDiagnosticsCollection().GetItem(resultId->valuestring);
+    ASSERT_NE(diagItem, nullptr);
+    cJSON *diagJson = cJSON_Parse(diagItem->ToJsonApiItem({}).c_str());
+    ASSERT_NE(diagJson, nullptr);
+    cJSON *attrs = cJSON_GetObjectItemCaseSensitive(diagJson, "attributes");
+    ASSERT_NE(attrs, nullptr);
+    EXPECT_NE(cJSON_GetObjectItemCaseSensitive(attrs, "extAddress"), nullptr);
+    EXPECT_NE(cJSON_GetObjectItemCaseSensitive(attrs, "connectivity"), nullptr);
+    EXPECT_NE(cJSON_GetObjectItemCaseSensitive(attrs, "route"), nullptr);
+    EXPECT_NE(cJSON_GetObjectItemCaseSensitive(attrs, "childTable"), nullptr);
+    EXPECT_EQ(cJSON_GetObjectItemCaseSensitive(attrs, "vendorName"), nullptr);
+    EXPECT_EQ(cJSON_GetObjectItemCaseSensitive(attrs, "vendorModel"), nullptr);
+    EXPECT_EQ(cJSON_GetObjectItemCaseSensitive(attrs, "vendorSwVersion"), nullptr);
+    cJSON_Delete(diagJson);
+    cJSON_Delete(actionJson);
+
+    MainloopProcessUntil(mMainloop, 3, [action2]() { return !action2->IsPendingOrActive(); });
+    EXPECT_EQ(action2->GetStatus(), actions::kActionStatusCompleted);
+}
+
+// 15. Unicast getNetworkDiagnosticTask with MeshDiag query TLVs waits for a delayed DIAG_GET.rsp (>300ms) before
+//     starting MeshDiag queries and returns populated routerNeighbors, children, and childIpv6Addresses.
+TEST_F(RestNetworkDiagTest, UnicastDiagWithMeshDiagQueriesWaitsForDelayedResponse)
+{
+    const uint16_t      selfRloc16 = otThreadGetRloc16(GetInstance());
+    const otExtAddress *selfExt    = otLinkGetExtendedAddress(GetInstance());
+    const otIp6Address *selfMlEid  = otThreadGetMeshLocalEid(GetInstance());
+
+    const std::vector<std::string> requestedTypes = {
+        "extAddress", "rloc16", "children", "childIpv6Addresses", "routerNeighbors",
+    };
+
+    cJSON *req =
+        BuildNetworkDiagnosticActionRequest(GetSelfMlEidString(), "ipv6", /* aTimeoutSec */ 10, requestedTypes);
+    ASSERT_NE(req, nullptr);
+    cJSON                     *attributes = cJSON_GetObjectItemCaseSensitive(req, "attributes");
+    actions::NetworkDiagnostic action(*attributes, *mServices);
+
+    action.Update();
+    ASSERT_EQ(action.GetStatus(), actions::kActionStatusActive);
+    EXPECT_EQ(GetRequestState(), RequestState::kWaiting);
+    EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kWaiting);
+    EXPECT_EQ(GetRetries(), 0U);
+    EXPECT_TRUE(IsDiagGetRequestInFlight());
+
+    // Simulate >300ms passing across multiple Process() ticks while a large fragmented DIAG_GET.rsp is still in flight.
+    for (int delayMs : {150, 300, 500, 1000})
+    {
+        SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::milliseconds(delayMs));
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRequestState(), RequestState::kWaiting);
+        EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kWaiting);
+        EXPECT_EQ(GetRetries(), 0U);
+        EXPECT_TRUE(GetChildTables().empty());
+        EXPECT_TRUE(GetChildIps().empty());
+        EXPECT_TRUE(GetRouterNeighbors().empty());
+    }
+
+    // Deliver the delayed DIAG_GET.rsp for self router.
+    uint8_t payload[14] = {
+        OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS,
+        2,
+        static_cast<uint8_t>(selfRloc16 >> 8),
+        static_cast<uint8_t>(selfRloc16 & 0xff),
+    };
+    memcpy(&payload[2], selfExt->m8, OT_EXT_ADDRESS_SIZE);
+
+    otMessage *msg = otIp6NewMessage(GetInstance(), nullptr);
+    ASSERT_NE(msg, nullptr);
+    ASSERT_EQ(otMessageAppend(msg, payload, sizeof(payload)), OT_ERROR_NONE);
+
+    otMessageInfo msgInfo = {};
+    msgInfo.mPeerAddr     = *selfMlEid;
+    InvokeDiagnosticResponseHandler(OT_ERROR_NONE, msg, &msgInfo);
+    otMessageFree(msg);
+
+    ASSERT_EQ(GetChildTables().count(selfRloc16), 1U);
+    ASSERT_EQ(GetChildIps().count(selfRloc16), 1U);
+    ASSERT_EQ(GetRouterNeighbors().count(selfRloc16), 1U);
+
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRequestState(), RequestState::kPending);
+    EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kPending);
+    EXPECT_EQ(GetChildTables()[selfRloc16].mState, RequestState::kPending);
+
+    otMeshDiagChildEntry childEntry = {};
+    childEntry.mRloc16              = static_cast<uint16_t>(selfRloc16 + 1);
+    childEntry.mExtAddress          = {{0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80}};
+    childEntry.mRxOnWhenIdle        = true;
+    otMeshDiagCancel(GetInstance());
+    InvokeMeshChildTableResponseHandler(OT_ERROR_PENDING, &childEntry);
+    InvokeMeshChildTableResponseHandler(OT_ERROR_NONE, nullptr);
+
+    ProcessDiagHandler();
+    EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kPending);
+    EXPECT_EQ(GetChildIps()[selfRloc16].mState, RequestState::kPending);
+
+    DeviceIp6Addrs childIps = {};
+    childIps.mRloc16        = childEntry.mRloc16;
+    otIp6Address childAddr  = {};
+    ASSERT_EQ(otIp6AddressFromString("fdde:ad00:beef::1234", &childAddr), OT_ERROR_NONE);
+    childIps.mIp6Addrs.push_back(childAddr);
+    GetChildIps()[selfRloc16].mChildren.push_back(childIps);
+    otMeshDiagCancel(GetInstance());
+    InvokeMeshChildIp6AddrResponseHandler(OT_ERROR_NONE, 0xfffe, nullptr);
+
+    ProcessDiagHandler();
+    EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kPending);
+    EXPECT_EQ(GetRouterNeighbors()[selfRloc16].mState, RequestState::kPending);
+
+    otMeshDiagRouterNeighborEntry neighborEntry = {};
+    neighborEntry.mRloc16                       = selfRloc16 ^ 0x0400;
+    neighborEntry.mExtAddress                   = {{0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0, 0xf0, 0x01}};
+    otMeshDiagCancel(GetInstance());
+    InvokeMeshRouterNeighborsResponseHandler(OT_ERROR_PENDING, &neighborEntry);
+    InvokeMeshRouterNeighborsResponseHandler(OT_ERROR_NONE, nullptr);
+
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRequestState(), RequestState::kDone);
+    EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kDone);
+
+    action.Update();
+    ASSERT_EQ(action.GetStatus(), actions::kActionStatusCompleted);
+
+    cJSON *actionJson = cJSON_Parse(action.ToJsonApiItem({}).c_str());
+    ASSERT_NE(actionJson, nullptr);
+    cJSON *rel      = cJSON_GetObjectItemCaseSensitive(actionJson, "relationships");
+    cJSON *result   = (rel != nullptr) ? cJSON_GetObjectItemCaseSensitive(rel, "result") : nullptr;
+    cJSON *data     = (result != nullptr) ? cJSON_GetObjectItemCaseSensitive(result, "data") : nullptr;
+    cJSON *resultId = (data != nullptr) ? cJSON_GetObjectItemCaseSensitive(data, "id") : nullptr;
+    ASSERT_TRUE(cJSON_IsString(resultId));
+
+    BasicDiagnostics *diagItem = mServices->GetDiagnosticsCollection().GetItem(resultId->valuestring);
+    ASSERT_NE(diagItem, nullptr);
+    cJSON *diagJson = cJSON_Parse(diagItem->ToJsonApiItem({}).c_str());
+    ASSERT_NE(diagJson, nullptr);
+    cJSON *attrs = cJSON_GetObjectItemCaseSensitive(diagJson, "attributes");
+    ASSERT_NE(attrs, nullptr);
+
+    cJSON *children        = cJSON_GetObjectItemCaseSensitive(attrs, "children");
+    cJSON *childIpv6Addrs  = cJSON_GetObjectItemCaseSensitive(attrs, "childIpv6Addresses");
+    cJSON *routerNeighbors = cJSON_GetObjectItemCaseSensitive(attrs, "routerNeighbors");
+    ASSERT_TRUE(cJSON_IsArray(children));
+    ASSERT_TRUE(cJSON_IsArray(childIpv6Addrs));
+    ASSERT_TRUE(cJSON_IsArray(routerNeighbors));
+    EXPECT_EQ(cJSON_GetArraySize(children), 1);
+    EXPECT_EQ(cJSON_GetArraySize(childIpv6Addrs), 1);
+    EXPECT_EQ(cJSON_GetArraySize(routerNeighbors), 1);
+
+    cJSON_Delete(diagJson);
+    cJSON_Delete(actionJson);
+    cJSON_Delete(req);
+}
+
+// 16. Unicast DIAG_GET.req retries after CoAP OT_ERROR_RESPONSE_TIMEOUT (and ignores non-matching error peers),
+//     succeeds on retry, and transitions cleanly to kFailed on deadline expiration without running empty MeshDiag.
+TEST_F(RestNetworkDiagTest, UnicastDiagCoapTimeoutRetriesAndNoResponseFailsCleanly)
+{
+    const uint16_t     peerRloc16  = otThreadGetRloc16(GetInstance()) ^ 0x0400;
+    const uint16_t     otherRloc16 = otThreadGetRloc16(GetInstance()) ^ 0x0800;
+    const otExtAddress peerExt     = {{0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28}};
+
+    otIp6Address peerRlocAddr   = *otThreadGetRloc(GetInstance());
+    peerRlocAddr.mFields.m16[7] = htons(peerRloc16);
+
+    otIp6Address otherRlocAddr   = *otThreadGetRloc(GetInstance());
+    otherRlocAddr.mFields.m16[7] = htons(otherRloc16);
+
+    char peerRlocHex[8];
+    snprintf(peerRlocHex, sizeof(peerRlocHex), "0x%04x", peerRloc16);
+
+    // Part A: CoAP times out once, retry sends a second DIAG_GET.req, and peer succeeds on the retry.
+    {
+        cJSON *req = BuildNetworkDiagnosticActionRequest(peerRlocHex, "rloc", /* aTimeoutSec */ 5,
+                                                         {"extAddress", "rloc16", "routerNeighbors"});
+        ASSERT_NE(req, nullptr);
+        cJSON                     *attributes = cJSON_GetObjectItemCaseSensitive(req, "attributes");
+        actions::NetworkDiagnostic action(*attributes, *mServices);
+
+        const uint16_t coapBefore = GetCoapQueueCount();
+        action.Update();
+        ASSERT_EQ(action.GetStatus(), actions::kActionStatusActive);
+        EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+        EXPECT_EQ(GetRetries(), 0U);
+        EXPECT_TRUE(IsDiagGetRequestInFlight());
+
+        // Error from an unrelated peer must not clear the in-flight flag or trigger a retry.
+        otMessageInfo otherInfo = {};
+        otherInfo.mPeerAddr     = otherRlocAddr;
+        InvokeDiagnosticResponseHandler(OT_ERROR_FAILED, nullptr, &otherInfo);
+        EXPECT_TRUE(IsDiagGetRequestInFlight());
+        SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::milliseconds(500));
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRetries(), 0U);
+        EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+
+        // CoAP timeout clears the in-flight flag, refreshes mTimeLastAttempt for backoff, and sends 1 retry after
+        // backoff elapses.
+        InvokeDiagnosticResponseHandler(OT_ERROR_RESPONSE_TIMEOUT, nullptr, nullptr);
+        EXPECT_FALSE(IsDiagGetRequestInFlight());
+
+        {
+            MainloopContext ctx = {};
+            ctx.mTimeout.tv_sec = 60;
+            mServices->Update(ctx);
+            EXPECT_EQ(ctx.mTimeout.tv_sec, 0);
+            EXPECT_GT(ctx.mTimeout.tv_usec, 0);
+            EXPECT_LE(ctx.mTimeout.tv_usec, 100000);
+        }
+
+        // Before backoff elapses, no retry is sent yet.
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRetries(), 0U);
+        EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+
+        // Spurious error while no request is in flight must not reset backoff.
+        SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::milliseconds(200));
+        InvokeDiagnosticResponseHandler(OT_ERROR_RESPONSE_TIMEOUT, nullptr, nullptr);
+
+        // Once backoff elapses, retry 1 is sent.
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRetries(), 1U);
+        EXPECT_TRUE(IsDiagGetRequestInFlight());
+        EXPECT_EQ(GetCoapQueueCount(), coapBefore + 2);
+        EXPECT_EQ(GetRequestState(), RequestState::kWaiting);
+        EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kWaiting);
+
+        // Peer responds on retry 1 with its matching RLOC16 and EXT_ADDRESS.
+        uint8_t payload[14] = {
+            OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS,
+            8,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS,
+            2,
+            static_cast<uint8_t>(peerRloc16 >> 8),
+            static_cast<uint8_t>(peerRloc16 & 0xff),
+        };
+        memcpy(&payload[2], peerExt.m8, OT_EXT_ADDRESS_SIZE);
+
+        otMessage *msg = otIp6NewMessage(GetInstance(), nullptr);
+        ASSERT_NE(msg, nullptr);
+        ASSERT_EQ(otMessageAppend(msg, payload, sizeof(payload)), OT_ERROR_NONE);
+
+        otMessageInfo msgInfo = {};
+        msgInfo.mPeerAddr     = peerRlocAddr;
+        InvokeDiagnosticResponseHandler(OT_ERROR_NONE, msg, &msgInfo);
+        otMessageFree(msg);
+
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRequestState(), RequestState::kDone);
+
+        action.Update();
+        ASSERT_EQ(action.GetStatus(), actions::kActionStatusCompleted);
+
+        cJSON *actionJson = cJSON_Parse(action.ToJsonApiItem({}).c_str());
+        ASSERT_NE(actionJson, nullptr);
+        cJSON *rel      = cJSON_GetObjectItemCaseSensitive(actionJson, "relationships");
+        cJSON *result   = (rel != nullptr) ? cJSON_GetObjectItemCaseSensitive(rel, "result") : nullptr;
+        cJSON *data     = (result != nullptr) ? cJSON_GetObjectItemCaseSensitive(result, "data") : nullptr;
+        cJSON *resultId = (data != nullptr) ? cJSON_GetObjectItemCaseSensitive(data, "id") : nullptr;
+        ASSERT_TRUE(cJSON_IsString(resultId));
+
+        BasicDiagnostics *diagItem = mServices->GetDiagnosticsCollection().GetItem(resultId->valuestring);
+        ASSERT_NE(diagItem, nullptr);
+        cJSON *diagJson = cJSON_Parse(diagItem->ToJsonApiItem({}).c_str());
+        ASSERT_NE(diagJson, nullptr);
+        cJSON *attrs   = cJSON_GetObjectItemCaseSensitive(diagJson, "attributes");
+        cJSON *extItem = (attrs != nullptr) ? cJSON_GetObjectItemCaseSensitive(attrs, "extAddress") : nullptr;
+        ASSERT_TRUE(cJSON_IsString(extItem));
+        EXPECT_EQ(StringUtils::ToLowercase(extItem->valuestring), "2122232425262728");
+
+        cJSON_Delete(diagJson);
+        cJSON_Delete(actionJson);
+        cJSON_Delete(req);
+    }
+
+    // Part B: Unreachable peer waiting for final in-flight retry stays in kWaiting (never kPending/kDone or empty
+    // MeshDiag) and transitions cleanly to kFailed on deadline expiration.
+    {
+        cJSON *req = BuildNetworkDiagnosticActionRequest(
+            peerRlocHex, "rloc", /* aTimeoutSec */ 5,
+            {"extAddress", "rloc16", "routerNeighbors", "children", "childIpv6Addresses"});
+        ASSERT_NE(req, nullptr);
+        cJSON                     *attributes = cJSON_GetObjectItemCaseSensitive(req, "attributes");
+        actions::NetworkDiagnostic action(*attributes, *mServices);
+
+        action.Update();
+        ASSERT_EQ(action.GetStatus(), actions::kActionStatusActive);
+
+        for (uint8_t retry = 0; retry < GetMaxRetries(); ++retry)
+        {
+            InvokeDiagnosticResponseHandler(OT_ERROR_RESPONSE_TIMEOUT, nullptr, nullptr);
+            SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::seconds(1));
+            ProcessDiagHandler();
+            EXPECT_EQ(GetRetries(), static_cast<uint8_t>(retry + 1));
+            EXPECT_TRUE(IsDiagGetRequestInFlight());
+        }
+
+        // While final retry is still in flight, handler stays in kWaiting (never kPending/kDone or empty MeshDiag).
+        SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::seconds(1));
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRetries(), GetMaxRetries());
+        EXPECT_EQ(GetRequestState(), RequestState::kWaiting);
+        EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kWaiting);
+        EXPECT_TRUE(GetChildTables().empty());
+        EXPECT_TRUE(GetChildIps().empty());
+        EXPECT_TRUE(GetRouterNeighbors().empty());
+
+        // Expire mTimeout -> transitions cleanly to kFailed and action fails with no relationships.
+        SetRequestTimeout(std::chrono::steady_clock::now() - std::chrono::seconds(1));
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRequestState(), RequestState::kFailed);
+        EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kFailed);
+
+        action.Update();
+        EXPECT_EQ(action.GetStatus(), actions::kActionStatusFailed);
+
+        cJSON *actionJson = cJSON_Parse(action.ToJsonApiItem({}).c_str());
+        ASSERT_NE(actionJson, nullptr);
+        EXPECT_EQ(cJSON_GetObjectItemCaseSensitive(actionJson, "relationships"), nullptr);
+        cJSON_Delete(actionJson);
+        cJSON_Delete(req);
+    }
+
+    // Part C: If the final unicast retry itself fails with a CoAP error, handler fails fast without waiting for
+    // mTimeout.
+    {
+        cJSON *req = BuildNetworkDiagnosticActionRequest(peerRlocHex, "rloc", /* aTimeoutSec */ 10,
+                                                         {"extAddress", "rloc16", "routerNeighbors"});
+        ASSERT_NE(req, nullptr);
+        cJSON                     *attributes = cJSON_GetObjectItemCaseSensitive(req, "attributes");
+        actions::NetworkDiagnostic action(*attributes, *mServices);
+
+        action.Update();
+        ASSERT_EQ(action.GetStatus(), actions::kActionStatusActive);
+
+        for (uint8_t retry = 0; retry < GetMaxRetries(); ++retry)
+        {
+            InvokeDiagnosticResponseHandler(OT_ERROR_RESPONSE_TIMEOUT, nullptr, nullptr);
+            SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::seconds(1));
+            ProcessDiagHandler();
+        }
+
+        InvokeDiagnosticResponseHandler(OT_ERROR_RESPONSE_TIMEOUT, nullptr, nullptr);
+        EXPECT_FALSE(IsDiagGetRequestInFlight());
+
+        {
+            MainloopContext ctx = {};
+            ctx.mTimeout.tv_sec = 60;
+            mServices->Update(ctx);
+            EXPECT_EQ(ctx.mTimeout.tv_sec, 0);
+            EXPECT_EQ(ctx.mTimeout.tv_usec, 0);
+        }
+
+        ProcessDiagHandler();
+        EXPECT_EQ(GetRequestState(), RequestState::kFailed);
+        EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kFailed);
+        EXPECT_TRUE(GetRouterNeighbors().empty());
+
+        action.Update();
+        EXPECT_EQ(action.GetStatus(), actions::kActionStatusFailed);
+        cJSON_Delete(req);
+    }
+}
+
+// 17. Network discovery does not immediately retry on tick 0 (mRetries == 0) and still retries after backoff.
+TEST_F(RestNetworkDiagTest, DiscoveryRequestAvoidsImmediateRetryAndRetriesAfterBackoff)
+{
+    ASSERT_EQ(GetDiagHandler().HandleNetworkDiscoveryRequest(/* aTimeout */ 10000, /* aMaxAge */ 30000,
+                                                             /* aRetryCount */ 2),
+              OT_ERROR_NONE);
+    EXPECT_EQ(GetRequestState(), RequestState::kWaiting);
+    EXPECT_EQ(GetRetries(), 0U);
+    EXPECT_FALSE(IsDiagGetRequestInFlight());
+
+    // Calling Process() immediately after StartDiscovery() must not trigger an immediate duplicate retry.
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRetries(), 0U);
+
+    // Update() clamps mainloop timeout to the discovery retry backoff (<= 100ms).
+    {
+        MainloopContext ctx = {};
+        ctx.mTimeout.tv_sec = 60;
+        mServices->Update(ctx);
+        EXPECT_EQ(ctx.mTimeout.tv_sec, 0);
+        EXPECT_LE(ctx.mTimeout.tv_usec, 100000);
+    }
+
+    // After backoff elapses, discovery sends retry 1.
+    SetTimeLastAttempt(std::chrono::steady_clock::now() - std::chrono::milliseconds(150));
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRetries(), 1U);
+
+    // Let discovery finish on the local leader.
+    uint32_t deviceCount = 0;
+    MainloopProcessUntil(mMainloop, 3, [this, &deviceCount]() {
+        return GetDiagHandler().GetDiscoveryStatus(deviceCount) == OT_ERROR_NONE;
+    });
+    EXPECT_EQ(GetDiagHandler().GetDiscoveryStatus(deviceCount), OT_ERROR_NONE);
+    EXPECT_GE(deviceCount, 1U);
+
+    GetDiagHandler().StopDiagnosticsRequest();
+}
+
+// 18. Discovery REED follow-up sends unicast DIAG_GET.req directly, keeps kWaiting while in flight (even when
+//     mMaxRetries == 0), ignores unrelated peer replies for its in-flight tracking, and completes promptly on reply.
+TEST_F(RestNetworkDiagTest, DiscoveryReedFollowUpTracksInFlightAndCompletesPromptly)
+{
+    const uint16_t      selfRloc16 = otThreadGetRloc16(GetInstance());
+    const uint16_t      reedRloc16 = static_cast<uint16_t>(selfRloc16 | 0x0001);
+    const otExtAddress *selfExt    = otLinkGetExtendedAddress(GetInstance());
+    const otIp6Address *selfMlEid  = otThreadGetMeshLocalEid(GetInstance());
+    const otExtAddress  reedExt    = {{0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x00, 0x01}};
+
+    otIp6Address reedRlocAddr   = *otThreadGetRloc(GetInstance());
+    reedRlocAddr.mFields.m16[7] = htons(reedRloc16);
+
+    otIp6Address reedMlEid = *selfMlEid;
+    reedMlEid.mFields.m8[15] ^= 0x55;
+
+    ASSERT_EQ(GetDiagHandler().HandleNetworkDiscoveryRequest(/* aTimeout */ 10000, /* aMaxAge */ 30000,
+                                                             /* aRetryCount */ 0),
+              OT_ERROR_NONE);
+
+    // Complete initial multicast phase and child-table queries for self router with one FTD child (REED).
+    const auto now           = std::chrono::steady_clock::now();
+    GetDiagSet()[selfRloc16] = MakeDiagInfo(selfRloc16, *selfExt, selfMlEid, {*selfMlEid}, now);
+
+    otMeshDiagChildEntry reedChild = {};
+    reedChild.mRloc16              = reedRloc16;
+    reedChild.mExtAddress          = reedExt;
+    reedChild.mDeviceTypeFtd       = true;
+    reedChild.mRxOnWhenIdle        = true;
+    GetChildTables()[selfRloc16].mChildTable.push_back(reedChild);
+    GetChildTables()[selfRloc16].mUpdateTime = now;
+    GetChildTables()[selfRloc16].mState      = RequestState::kDone;
+    GetChildIps()[selfRloc16].mUpdateTime    = now;
+    GetChildIps()[selfRloc16].mState         = RequestState::kDone;
+
+    const uint16_t coapBefore = GetCoapQueueCount();
+
+    // Process() completes DiagQuery and dispatches the unicast DIAG_GET.req directly to the REED.
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRequestState(), RequestState::kWaiting);
+    EXPECT_EQ(GetDiagQueryRequestState(), RequestState::kDone);
+    EXPECT_EQ(GetRetries(), 0U);
+    EXPECT_TRUE(IsDiagGetRequestInFlight());
+    EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+
+    // Next Process() tick must stay in kWaiting while confirmable REED request is in flight (even with mMaxRetries==0).
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRequestState(), RequestState::kWaiting);
+    EXPECT_EQ(GetRetries(), 0U);
+    EXPECT_TRUE(IsDiagGetRequestInFlight());
+    EXPECT_EQ(GetCoapQueueCount(), coapBefore + 1);
+
+    // An unrelated router response must not clear the REED in-flight flag.
+    uint8_t selfPayload[14] = {
+        OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS,
+        2,
+        static_cast<uint8_t>(selfRloc16 >> 8),
+        static_cast<uint8_t>(selfRloc16 & 0xff),
+    };
+    memcpy(&selfPayload[2], selfExt->m8, OT_EXT_ADDRESS_SIZE);
+    otMessage *selfMsg = otIp6NewMessage(GetInstance(), nullptr);
+    ASSERT_NE(selfMsg, nullptr);
+    ASSERT_EQ(otMessageAppend(selfMsg, selfPayload, sizeof(selfPayload)), OT_ERROR_NONE);
+
+    otMessageInfo selfInfo = {};
+    selfInfo.mPeerAddr     = *selfMlEid;
+    InvokeDiagnosticResponseHandler(OT_ERROR_NONE, selfMsg, &selfInfo);
+    otMessageFree(selfMsg);
+    EXPECT_TRUE(IsDiagGetRequestInFlight());
+
+    // Deliver the matching REED DIAG_GET.rsp containing the 3 default TLVs.
+    uint8_t reedPayload[32] = {
+        OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS,
+        2,
+        static_cast<uint8_t>(reedRloc16 >> 8),
+        static_cast<uint8_t>(reedRloc16 & 0xff),
+        OT_NETWORK_DIAGNOSTIC_TLV_IP6_ADDR_LIST,
+        16,
+    };
+    memcpy(&reedPayload[2], reedExt.m8, OT_EXT_ADDRESS_SIZE);
+    memcpy(&reedPayload[16], reedMlEid.mFields.m8, OT_IP6_ADDRESS_SIZE);
+
+    otMessage *reedMsg = otIp6NewMessage(GetInstance(), nullptr);
+    ASSERT_NE(reedMsg, nullptr);
+    ASSERT_EQ(otMessageAppend(reedMsg, reedPayload, sizeof(reedPayload)), OT_ERROR_NONE);
+
+    otMessageInfo reedInfo = {};
+    reedInfo.mPeerAddr     = reedRlocAddr;
+    InvokeDiagnosticResponseHandler(OT_ERROR_NONE, reedMsg, &reedInfo);
+    otMessageFree(reedMsg);
+    EXPECT_FALSE(IsDiagGetRequestInFlight());
+
+    // Update() requests immediate wakeup and Process() completes discovery promptly without waiting for mTimeout.
+    {
+        MainloopContext ctx = {};
+        ctx.mTimeout.tv_sec = 60;
+        mServices->Update(ctx);
+        EXPECT_EQ(ctx.mTimeout.tv_sec, 0);
+        EXPECT_EQ(ctx.mTimeout.tv_usec, 0);
+    }
+
+    ProcessDiagHandler();
+    EXPECT_EQ(GetRequestState(), RequestState::kDone);
+
+    uint32_t deviceCount = 0;
+    EXPECT_EQ(GetDiagHandler().GetDiscoveryStatus(deviceCount), OT_ERROR_NONE);
+    EXPECT_GE(deviceCount, 2U);
+
+    GetDiagHandler().StopDiagnosticsRequest();
 }
 
 } // namespace rest

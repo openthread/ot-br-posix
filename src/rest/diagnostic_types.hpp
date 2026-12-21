@@ -97,41 +97,41 @@ private:
     };
 
     static constexpr TypeInfo kTypeInfos[kTypeListSize] = {
-        {KEY_EXTADDRESS, 0},                  // 0
-        {KEY_RLOC16, 0},                      // 1
-        {KEY_MODE, 0},                        // 2
-        {KEY_TIMEOUT, kPropertyOmittable},    // 3
-        {KEY_CONNECTIVITY, 0},                // 4
-        {KEY_ROUTE, 0},                       // 5
-        {KEY_LEADERDATA, 0},                  // 6
-        {KEY_NETWORKDATA, 0},                 // 7
-        {KEY_IP6ADDRESSLIST, 0},              // 8
-        {KEY_MACCOUNTERS, kPropertyCanReset}, // 9
+        {KEY_EXTADDRESS, 0},                    // 0
+        {KEY_RLOC16, 0},                        // 1
+        {KEY_MODE, 0},                          // 2
+        {KEY_TIMEOUT, kPropertyOmittable},      // 3
+        {KEY_CONNECTIVITY, kPropertyOmittable}, // 4
+        {KEY_ROUTE, kPropertyOmittable},        // 5
+        {KEY_LEADERDATA, 0},                    // 6
+        {KEY_NETWORKDATA, 0},                   // 7
+        {KEY_IP6ADDRESSLIST, 0},                // 8
+        {KEY_MACCOUNTERS, kPropertyCanReset},   // 9
         {nullptr, 0},
         {nullptr, 0},
         {nullptr, 0},
         {nullptr, 0},
         {KEY_BATTERYLEVEL, kPropertyOmittable},  // 14
         {KEY_SUPPLYVOLTAGE, kPropertyOmittable}, // 15
-        {KEY_CHILDTABLE, 0},                     // 16
+        {KEY_CHILDTABLE, kPropertyOmittable},    // 16
         {KEY_CHANNELPAGES, 0},                   // 17
         {nullptr, 0},
         {KEY_MAXCHILDTIMEOUT, kPropertyOmittable}, // 19
-        {KEY_LDEVIDSUBJECT, 0},                    // 20
-        {KEY_IDEVIDCERT, 0},                       // 21
+        {KEY_LDEVIDSUBJECT, kPropertyOmittable},   // 20
+        {KEY_IDEVIDCERT, kPropertyOmittable},      // 21
         {nullptr, 0},
-        {KEY_EUI, 0},                             // 23
-        {KEY_THREADVERSION, 0},                   // 24
-        {KEY_VENDORNAME, 0},                      // 25
-        {KEY_VENDORMODEL, 0},                     // 26
-        {KEY_VENDORSWVERSION, 0},                 // 27
-        {KEY_THREADSTACKVERSION, 0},              // 28
-        {KEY_CHILDREN, kPropertyQuery},           // 29
-        {KEY_CHILDIPV6ADDRESSES, kPropertyQuery}, // 30
-        {KEY_ROUTERNEIGHBORS, kPropertyQuery},    // 31
+        {KEY_EUI, kPropertyOmittable},                // 23
+        {KEY_THREADVERSION, kPropertyOmittable},      // 24
+        {KEY_VENDORNAME, kPropertyOmittable},         // 25
+        {KEY_VENDORMODEL, kPropertyOmittable},        // 26
+        {KEY_VENDORSWVERSION, kPropertyOmittable},    // 27
+        {KEY_THREADSTACKVERSION, kPropertyOmittable}, // 28
+        {KEY_CHILDREN, kPropertyQuery},               // 29
+        {KEY_CHILDIPV6ADDRESSES, kPropertyQuery},     // 30
+        {KEY_ROUTERNEIGHBORS, kPropertyQuery},        // 31
         {nullptr, 0},
         {nullptr, 0},
-        {KEY_MLECOUNTERS, kPropertyCanReset}, // 34
+        {KEY_MLECOUNTERS, kPropertyCanReset | kPropertyOmittable}, // 34
         {nullptr, 0},
         {nullptr, 0},
         {KEY_ENHANCEDROUTE, kPropertyOmittable} // 37

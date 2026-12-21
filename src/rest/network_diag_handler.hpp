@@ -159,7 +159,7 @@ public:
     /**
      * @brief Do we have the expected count of TLV responses from the at least one known device(s)?
      */
-    void IsDiagSetComplete(bool &complete);
+    void IsDiagSetComplete(bool &complete) const;
 
     /**
      * @brief Clear internal buffer.
@@ -233,8 +233,9 @@ private:
     RequestState mRequestState; // overall state of a DiagRequest
     otIp6Address mIp6address;   // destination of a request
 
-    bool mIsDiscoveryRequest; // If true we are processing a discovery request
-    bool mIsMulticastRequest; // If true we are processing a multicast diagnostic query
+    bool mIsDiscoveryRequest;     // If true we are processing a discovery request
+    bool mIsMulticastRequest;     // If true we are processing a multicast diagnostic query
+    bool mDiagGetRequestInFlight; // If true a unicast confirmable DIAG_GET.req is awaiting a response
 
     uint8_t  mDiagReqTlvs[DiagnosticTypes::kMaxTotalCount];
     uint32_t mDiagReqTlvsCount;
@@ -285,6 +286,16 @@ private:
      * @param aMaxAge Oldest timestamp of previous diagnostic responses considered still valid.
      */
     void ResetChildDiag(steady_clock::time_point aMaxAge);
+
+    /**
+     * Check if the current request is a single-target unicast diagnostic request.
+     */
+    bool IsUnicastDiagRequest(void) const { return !mIsDiscoveryRequest && !mIsMulticastRequest; }
+
+    /**
+     * Compute the exponential backoff delay before the next DIAG_GET retry.
+     */
+    Milliseconds GetRetryDelay(void) const;
 
     /**
      * Check if all expected TLVs are present in aDiagContent.

@@ -122,6 +122,48 @@ TEST(RestDiagnosticTypes, AllSupportedTlvs)
     EXPECT_EQ(uniqueIds.size(), static_cast<size_t>(DiagnosticTypes::kMaxTotalCount));
 }
 
+TEST(RestDiagnosticTypes, OmittableTlvs)
+{
+    static const uint8_t kOmittableIds[] = {
+        OT_NETWORK_DIAGNOSTIC_TLV_TIMEOUT,
+        OT_NETWORK_DIAGNOSTIC_TLV_CONNECTIVITY,
+        OT_NETWORK_DIAGNOSTIC_TLV_ROUTE,
+        OT_NETWORK_DIAGNOSTIC_TLV_BATTERY_LEVEL,
+        OT_NETWORK_DIAGNOSTIC_TLV_SUPPLY_VOLTAGE,
+        OT_NETWORK_DIAGNOSTIC_TLV_CHILD_TABLE,
+        OT_NETWORK_DIAGNOSTIC_TLV_MAX_CHILD_TIMEOUT,
+        20, // lDevIdSubject
+        21, // iDevIdCert
+        OT_NETWORK_DIAGNOSTIC_TLV_EUI64,
+        OT_NETWORK_DIAGNOSTIC_TLV_VERSION,
+        OT_NETWORK_DIAGNOSTIC_TLV_VENDOR_NAME,
+        OT_NETWORK_DIAGNOSTIC_TLV_VENDOR_MODEL,
+        OT_NETWORK_DIAGNOSTIC_TLV_VENDOR_SW_VERSION,
+        OT_NETWORK_DIAGNOSTIC_TLV_THREAD_STACK_VERSION,
+        OT_NETWORK_DIAGNOSTIC_TLV_MLE_COUNTERS,
+        OT_NETWORK_DIAGNOSTIC_TLV_ENHANCED_ROUTE,
+    };
+
+    static const uint8_t kMandatoryIds[] = {
+        OT_NETWORK_DIAGNOSTIC_TLV_EXT_ADDRESS,  OT_NETWORK_DIAGNOSTIC_TLV_SHORT_ADDRESS,
+        OT_NETWORK_DIAGNOSTIC_TLV_MODE,         OT_NETWORK_DIAGNOSTIC_TLV_LEADER_DATA,
+        OT_NETWORK_DIAGNOSTIC_TLV_NETWORK_DATA, OT_NETWORK_DIAGNOSTIC_TLV_IP6_ADDR_LIST,
+        OT_NETWORK_DIAGNOSTIC_TLV_MAC_COUNTERS, OT_NETWORK_DIAGNOSTIC_TLV_CHANNEL_PAGES,
+    };
+
+    for (uint8_t id : kOmittableIds)
+    {
+        EXPECT_TRUE(DiagnosticTypes::Omittable(id)) << "TLV id: " << static_cast<int>(id);
+    }
+
+    for (uint8_t id : kMandatoryIds)
+    {
+        EXPECT_FALSE(DiagnosticTypes::Omittable(id)) << "TLV id: " << static_cast<int>(id);
+    }
+
+    EXPECT_TRUE(DiagnosticTypes::CanReset(OT_NETWORK_DIAGNOSTIC_TLV_MLE_COUNTERS));
+}
+
 TEST(RestDiagnosticJson, EnhRouteData2JsonString)
 {
     otNetworkDiagEnhRouteData routeData;

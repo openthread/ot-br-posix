@@ -194,6 +194,7 @@ NetworkDiagHandler::NetworkDiagHandler(Services &aServices, otInstance *aInstanc
     , mIp6address{}
     , mIsDiscoveryRequest{false}
     , mIsMulticastRequest{false}
+    , mDiagGetRequestInFlight{false}
     , mDiagReqTlvs{}
     , mDiagReqTlvsCount{0}
     , mDiagReqTlvsOmitableCount{0}
@@ -204,12 +205,20 @@ NetworkDiagHandler::NetworkDiagHandler(Services &aServices, otInstance *aInstanc
 {
 }
 
+Milliseconds NetworkDiagHandler::GetRetryDelay(void) const
+{
+    uint32_t shift = std::min<uint32_t>(mRetries, 16);
+    uint32_t delay = std::min((1U << shift) * kDiagRetryDelayFTD, kDiagRetryDelayFTD_UpperLimit);
+
+    return Milliseconds(delay);
+}
+
 bool NetworkDiagHandler::IsDiagContentIncomplete(const std::vector<otNetworkDiagTlv> &aDiagContent) const
 {
     return aDiagContent.empty() || (aDiagContent.size() < (mDiagReqTlvsCount - mDiagReqTlvsOmitableCount));
 }
 
-void NetworkDiagHandler::IsDiagSetComplete(bool &complete)
+void NetworkDiagHandler::IsDiagSetComplete(bool &complete) const
 {
     complete = true;
     if (mIsMulticastRequest)
@@ -220,15 +229,20 @@ void NetworkDiagHandler::IsDiagSetComplete(bool &complete)
     if (mIsDiscoveryRequest)
     {
         VerifyOrExit(mDiagSet.size() >= mRouterNeighbors.size(), complete = false);
+        for (const auto &it : mDiagSet)
+        {
+            VerifyOrExit(!IsDiagContentIncomplete(it.second.mDiagContent), complete = false);
+        }
     }
     else
     {
+        // A unicast confirmable DIAG_GET.req elicits a single DIAG_GET.rsp containing all supported TLVs,
+        // so once a matching response populates mDiagSet, omitted optional/unsupported TLVs will not arrive later.
         VerifyOrExit(!mDiagSet.empty(), complete = false);
-    }
-
-    for (const auto &it : mDiagSet)
-    {
-        VerifyOrExit(!IsDiagContentIncomplete(it.second.mDiagContent), complete = false);
+        for (const auto &it : mDiagSet)
+        {
+            VerifyOrExit(!it.second.mDiagContent.empty(), complete = false);
+        }
     }
 
 exit:
@@ -331,18 +345,21 @@ otError NetworkDiagHandler::StartDiagnosticsRequest(const otIp6Address      &aDe
     {
         mDiagQueryRequestState = RequestState::kDone;
     }
+    mTimeLastAttempt        = steady_clock::now();
+    mDiagGetRequestInFlight = !isMulticast;
     SuccessOrExit(error = otThreadSendDiagnosticGet(mInstance, &mIp6address, mDiagReqTlvs, mDiagReqTlvsCount,
                                                     NetworkDiagHandler::DiagnosticResponseHandler, this));
-    mTimeLastAttempt = steady_clock::now();
 
 exit:
     if (error != OT_ERROR_NONE && error != OT_ERROR_ALREADY)
     {
         // something went wrong clear internal state to run another network diagnostic action
         otbrLogWarning("%s:%d - %s - %s.", __FILE__, __LINE__, __func__, otThreadErrorToString(error));
-        mRequestState          = RequestState::kIdle;
-        mDiagQueryRequestState = RequestState::kIdle;
-        mIsMulticastRequest    = false;
+        mRequestState           = RequestState::kIdle;
+        mDiagQueryRequestState  = RequestState::kIdle;
+        mIsDiscoveryRequest     = false;
+        mIsMulticastRequest     = false;
+        mDiagGetRequestInFlight = false;
     }
     return error;
 }
@@ -417,18 +434,39 @@ exit:
 void NetworkDiagHandler::StopDiagnosticsRequest(void)
 {
     otMeshDiagCancel(mInstance);
-    mRequestState          = RequestState::kIdle;
-    mDiagQueryRequestState = RequestState::kIdle;
-    mIsMulticastRequest    = false;
+    mRequestState           = RequestState::kIdle;
+    mDiagQueryRequestState  = RequestState::kIdle;
+    mIsDiscoveryRequest     = false;
+    mIsMulticastRequest     = false;
+    mDiagGetRequestInFlight = false;
 }
 
 void NetworkDiagHandler::Update(MainloopContext &aMainloop)
 {
     if (mRequestState == RequestState::kWaiting || mRequestState == RequestState::kPending)
     {
-        auto now       = steady_clock::now();
-        auto remaining = (mTimeout > now) ? duration_cast<Microseconds>(mTimeout - now) : Microseconds::zero();
-        auto timeout   = FromTimeval<Microseconds>(aMainloop.mTimeout);
+        auto         now        = steady_clock::now();
+        auto         wakeupTime = mTimeout;
+        Microseconds remaining;
+        Microseconds timeout;
+
+        if (mRequestState == RequestState::kWaiting)
+        {
+            bool complete = false;
+
+            IsDiagSetComplete(complete);
+            if (complete || (IsUnicastDiagRequest() && !mDiagGetRequestInFlight && (mRetries >= mMaxRetries)))
+            {
+                wakeupTime = now;
+            }
+            else if (!mDiagGetRequestInFlight && (mRetries < mMaxRetries))
+            {
+                wakeupTime = std::min(wakeupTime, mTimeLastAttempt + GetRetryDelay());
+            }
+        }
+
+        remaining = (wakeupTime > now) ? duration_cast<Microseconds>(wakeupTime - now) : Microseconds::zero();
+        timeout   = FromTimeval<Microseconds>(aMainloop.mTimeout);
 
         if (remaining < timeout)
         {
@@ -470,9 +508,10 @@ otError NetworkDiagHandler::HandleNetworkDiscoveryRequest(uint32_t aTimeout, uin
 
     VerifyOrExit(mRequestState == RequestState::kIdle, error = OT_ERROR_INVALID_STATE);
 
-    mRequestState       = RequestState::kWaiting;
-    mIsDiscoveryRequest = true;
-    mIsMulticastRequest = false;
+    mRequestState           = RequestState::kWaiting;
+    mIsDiscoveryRequest     = true;
+    mIsMulticastRequest     = false;
+    mDiagGetRequestInFlight = false;
     otbrLogWarning("%s:%d - %s - changed to state %d.", __FILE__, __LINE__, __func__, mRequestState);
 
     mTimeout = steady_clock::now() +
@@ -485,8 +524,10 @@ otError NetworkDiagHandler::HandleNetworkDiscoveryRequest(uint32_t aTimeout, uin
     // run network discovery and collect pre-defined TLVs
     if (StartDiscovery() != OT_ERROR_NONE)
     {
-        mRequestState = RequestState::kIdle;
-        error         = OT_ERROR_INVALID_STATE;
+        mRequestState           = RequestState::kIdle;
+        mIsDiscoveryRequest     = false;
+        mDiagGetRequestInFlight = false;
+        error                   = OT_ERROR_INVALID_STATE;
     }
 
 exit:
@@ -515,6 +556,7 @@ otError NetworkDiagHandler::StartDiscovery()
 
         // collect fresh info and send diagnostic multicast query to all devices, in particular routers & REEDs
         otbrLogWarning("%s:%d - %s - send DiagQuery to %s.", __FILE__, __LINE__, __func__, ipmaddr.c_str());
+        mDiagGetRequestInFlight = false;
         SuccessOrExit(error = otThreadSendDiagnosticGet(mInstance, &mIp6address, mDiagReqTlvs, mDiagReqTlvsCount,
                                                         NetworkDiagHandler::DiagnosticResponseHandler, this));
         mDiagQueryRequestState = RequestState::kWaiting;
@@ -550,7 +592,7 @@ otbrError NetworkDiagHandler::Process()
         // check if we already have responses from all known devices
         IsDiagSetComplete(complete);
 
-        if (complete || mRetries >= mMaxRetries)
+        if (complete)
         {
             mRequestState = RequestState::kPending;
             if (mDiagQueryRequestState == RequestState::kWaiting)
@@ -558,32 +600,41 @@ otbrError NetworkDiagHandler::Process()
                 mDiagQueryRequestState = RequestState::kPending;
             }
         }
-        else
+        else if (!mDiagGetRequestInFlight && (mRetries >= mMaxRetries))
         {
-            // in case of unknown rloc16 or retries, we need to wait for the DiagReq response.
-            if (((mTimeLastAttempt + milliseconds(std::min((1 << mRetries) * kDiagRetryDelayFTD,
-                                                           kDiagRetryDelayFTD_UpperLimit))) < steady_clock::now()) ||
-                mRetries == 0)
+            if (IsUnicastDiagRequest())
             {
-                // retry
-                mRetries += 1;
-                mTimeLastAttempt = steady_clock::now();
-                otbrLogWarning("%s:%d - %s - retry send DiagReq - %d.", __FILE__, __LINE__, __func__, mRetries);
-                VerifyOrExit(otThreadSendDiagnosticGet(mInstance, &mIp6address, mDiagReqTlvs, mDiagReqTlvsCount,
-                                                       NetworkDiagHandler::DiagnosticResponseHandler,
-                                                       this) == OT_ERROR_NONE,
-                             error = OTBR_ERROR_REST);
+                mRequestState          = RequestState::kFailed;
+                mDiagQueryRequestState = RequestState::kFailed;
+                ExitNow();
             }
+            mRequestState = RequestState::kPending;
+            if (mDiagQueryRequestState == RequestState::kWaiting)
+            {
+                mDiagQueryRequestState = RequestState::kPending;
+            }
+        }
+        else if (!mDiagGetRequestInFlight && (mRetries < mMaxRetries) &&
+                 ((mTimeLastAttempt + GetRetryDelay()) <= steady_clock::now()))
+        {
+            // retry
+            mRetries += 1;
+            mTimeLastAttempt        = steady_clock::now();
+            mDiagGetRequestInFlight = !IsMulticast(mIp6address);
+            otbrLogWarning("%s:%d - %s - retry send DiagReq - %d.", __FILE__, __LINE__, __func__, mRetries);
+            VerifyOrExit(otThreadSendDiagnosticGet(mInstance, &mIp6address, mDiagReqTlvs, mDiagReqTlvsCount,
+                                                   NetworkDiagHandler::DiagnosticResponseHandler,
+                                                   this) == OT_ERROR_NONE,
+                         error = OTBR_ERROR_REST);
         }
     }
 
     switch (mDiagQueryRequestState)
     {
     case RequestState::kIdle:
-        break;
-
     case RequestState::kWaiting:
         // wait updated rloc16 or other tlvs from DiagReq responses
+        complete = false;
         break;
 
     case RequestState::kPending:
@@ -608,12 +659,17 @@ otbrError NetworkDiagHandler::Process()
                         DiagInfo info           = {};
                         mDiagSet[child.mRloc16] = info;
                         mRetries                = 0;
+                        mTimeLastAttempt        = steady_clock::now();
+                        mDiagGetRequestInFlight = true;
                         complete                = false;
-                        // start retrying to get DiagReq response from REEDs
+                        // start getting DiagReq response from REED
                         mRequestState = RequestState::kWaiting;
-                        // mDiagQueryRequestState = RequestState::kWaiting;
                         memcpy(&mIp6address, otThreadGetRloc(mInstance), sizeof(mIp6address));
                         mIp6address.mFields.m16[7] = htons(child.mRloc16);
+                        VerifyOrExit(otThreadSendDiagnosticGet(mInstance, &mIp6address, mDiagReqTlvs, mDiagReqTlvsCount,
+                                                               NetworkDiagHandler::DiagnosticResponseHandler,
+                                                               this) == OT_ERROR_NONE,
+                                     error = OTBR_ERROR_REST);
                         // we can only have a single DiagReq pending
                         ExitNow();
                     }
@@ -626,45 +682,10 @@ otbrError NetworkDiagHandler::Process()
     case RequestState::kDone:
         // check if we already have responses to all retries
         IsDiagSetComplete(complete);
-
-        /*
-        Use only for unicast retries during discovery or known rloc16. Move elsewhere.
-        if (!complete &&
-            ((mTimeLastAttempt + milliseconds(std::min((1 << mRetries) * kDiagRetryDelayFTD,
-                                                       kDiagRetryDelayFTD_UpperLimit))) < steady_clock::now()))
-        {
-            // we only come here when we have known rloc16s
-            static otIp6Address ip6address;
-            // rloc16 destination
-            memcpy(&ip6address, otThreadGetRloc(mInstance), sizeof(otIp6Address));
-
-            // retry
-            for (const auto &it : mDiagSet)
-            {
-                if (it.second.mDiagContent.empty() ||
-                    (it.second.mDiagContent.size() < (mDiagReqTlvsCount - mDiagReqTlvsOmitableCount)))
-                {
-                    mRequestState             = RequestState::kWaiting;
-                    mDiagQueryRequestState    = RequestState::kWaiting;
-                    ip6address.mFields.m16[7] = htons(it.first);
-                    otbrLogWarning("%s:%d - %s - retry send DiagReq to 0x%04x.", __FILE__, __LINE__, __func__,
-                                   it.first);
-                    VerifyOrExit(otThreadSendDiagnosticGet(mInstance, &ip6address, mDiagReqTlvs, mDiagReqTlvsCount,
-                                                           NetworkDiagHandler::DiagnosticResponseHandler,
-                                                           this) == OT_ERROR_NONE,
-                                 error = OTBR_ERROR_REST);
-                    mRetries += 1;
-                    mTimeLastAttempt = steady_clock::now();
-                    complete = false;
-                    // wait for response and continue on next callback
-                    ExitNow();
-                }
-            }
-        }
-        */
+        break;
 
     default:
-        // busy, retry on next callback
+        complete = false;
         break;
     }
 
@@ -673,6 +694,7 @@ exit:
     {
         if (complete || timeout)
         {
+            mDiagGetRequestInFlight = false;
             // Transition to idle must only happen if there are no actions
             // wanting to read back our results
             if (mIsDiscoveryRequest || mIsMulticastRequest)
@@ -701,6 +723,7 @@ exit:
     }
     else
     {
+        mDiagGetRequestInFlight = false;
         otbrLogWarning("%s:%d - %s - otbr error: %s.", __FILE__, __LINE__, __func__, otbrErrorString(error));
     }
     return error;
@@ -970,8 +993,38 @@ void NetworkDiagHandler::DiagnosticResponseHandler(otError              aError,
     uint16_t                      keyRloc = 0xfffe;
 
     VerifyOrExit(mRequestState == RequestState::kWaiting || mRequestState == RequestState::kPending);
-    SuccessOrExit(aError);
+
+    if (aError != OT_ERROR_NONE)
+    {
+        if (mDiagGetRequestInFlight && !IsMulticast(mIp6address) &&
+            (aMessageInfo == nullptr || otIp6IsAddressEqual(&mIp6address, &aMessageInfo->mPeerAddr)))
+        {
+            mDiagGetRequestInFlight = false;
+            mTimeLastAttempt        = steady_clock::now();
+        }
+        ExitNow();
+    }
+
     VerifyOrExit(aMessage != nullptr, aError = OT_ERROR_INVALID_ARGS);
+
+    if (IsUnicastDiagRequest())
+    {
+        VerifyOrExit(aMessageInfo != nullptr, aError = OT_ERROR_INVALID_ARGS);
+        // Require a full 128-bit match so link-local and Mesh-Local addresses sharing an IID cannot cross-match.
+        VerifyOrExit(otIp6IsAddressEqual(&mIp6address, &aMessageInfo->mPeerAddr),
+                     aError = OT_ERROR_NONE); // ignore if not matching
+        if (mDiagGetRequestInFlight)
+        {
+            mDiagGetRequestInFlight = false;
+            mTimeLastAttempt        = steady_clock::now();
+        }
+    }
+    else if (mDiagGetRequestInFlight && !IsMulticast(mIp6address) && (aMessageInfo != nullptr) &&
+             otIp6IsAddressEqual(&mIp6address, &aMessageInfo->mPeerAddr))
+    {
+        mDiagGetRequestInFlight = false;
+        mTimeLastAttempt        = steady_clock::now();
+    }
 
     while ((error = otThreadGetNextDiagnosticTlv(aMessage, &iterator, &diagTlv)) == OT_ERROR_NONE)
     {
@@ -1001,13 +1054,6 @@ void NetworkDiagHandler::DiagnosticResponseHandler(otError              aError,
     }
 
     VerifyOrExit(keyRloc != 0xfffe, aError = OT_ERROR_FAILED);
-    if (!mIsDiscoveryRequest && !mIsMulticastRequest)
-    {
-        VerifyOrExit(aMessageInfo != nullptr, aError = OT_ERROR_INVALID_ARGS);
-        // Require a full 128-bit match so link-local and Mesh-Local addresses sharing an IID cannot cross-match.
-        VerifyOrExit(otIp6IsAddressEqual(&mIp6address, &aMessageInfo->mPeerAddr),
-                     aError = OT_ERROR_NONE); // ignore if not matching
-    }
     otbrLogDebug("%s:%d - %s - received DiagSet from 0x%04x with %zu TLVs.", __FILE__, __LINE__, __func__, keyRloc,
                  diagSet.size());
     UpdateDiag(keyRloc, diagSet, (aMessageInfo != nullptr) ? &aMessageInfo->mPeerAddr : nullptr);
