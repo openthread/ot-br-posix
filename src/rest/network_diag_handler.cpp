@@ -206,7 +206,8 @@ NetworkDiagHandler::NetworkDiagHandler(Services &aServices, otInstance *aInstanc
 
 bool NetworkDiagHandler::IsDiagContentIncomplete(const std::vector<otNetworkDiagTlv> &aDiagContent) const
 {
-    return aDiagContent.empty() || (aDiagContent.size() < (mDiagReqTlvsCount - mDiagReqTlvsOmitableCount));
+    return aDiagContent.empty() ||
+           (mIsDiscoveryRequest && (aDiagContent.size() < (mDiagReqTlvsCount - mDiagReqTlvsOmitableCount)));
 }
 
 void NetworkDiagHandler::IsDiagSetComplete(bool &complete)
@@ -547,10 +548,18 @@ otbrError NetworkDiagHandler::Process()
     complete = true;
     if (mRequestState == RequestState::kWaiting)
     {
-        // check if we already have responses from all known devices
-        IsDiagSetComplete(complete);
+        if (mIsDiscoveryRequest && !IsMulticast(mIp6address))
+        {
+            auto it  = mDiagSet.find(ntohs(mIp6address.mFields.m16[7]));
+            complete = (it != mDiagSet.end()) && !IsDiagContentIncomplete(it->second.mDiagContent);
+        }
+        else
+        {
+            // check if we already have responses from all known devices
+            IsDiagSetComplete(complete);
+        }
 
-        if (complete || mRetries >= mMaxRetries)
+        if (complete || (mIsDiscoveryRequest && (mRetries >= mMaxRetries)))
         {
             mRequestState = RequestState::kPending;
             if (mDiagQueryRequestState == RequestState::kWaiting)
@@ -558,12 +567,12 @@ otbrError NetworkDiagHandler::Process()
                 mDiagQueryRequestState = RequestState::kPending;
             }
         }
-        else
+        else if (mIsDiscoveryRequest)
         {
-            // in case of unknown rloc16 or retries, we need to wait for the DiagReq response.
-            if (((mTimeLastAttempt + milliseconds(std::min((1 << mRetries) * kDiagRetryDelayFTD,
-                                                           kDiagRetryDelayFTD_UpperLimit))) < steady_clock::now()) ||
-                mRetries == 0)
+            uint32_t shift      = std::min<uint32_t>(mRetries, 16);
+            uint32_t retryDelay = std::min<uint32_t>((1U << shift) * kDiagRetryDelayFTD, kDiagRetryDelayFTD_UpperLimit);
+
+            if ((mTimeLastAttempt + milliseconds(retryDelay)) < steady_clock::now())
             {
                 // retry
                 mRetries += 1;
@@ -584,13 +593,11 @@ otbrError NetworkDiagHandler::Process()
 
     case RequestState::kWaiting:
         // wait updated rloc16 or other tlvs from DiagReq responses
+        complete = false;
         break;
 
     case RequestState::kPending:
         VerifyOrExit(HandleNextDiagQuery(), complete = false);
-        mDiagQueryRequestState = RequestState::kDone;
-        otbrLogWarning("%s:%d - %s - changed to DiagQuery state %d.", __FILE__, __LINE__, __func__,
-                       mDiagQueryRequestState);
 
         // check if we have FTD children = REEDs
         if (mIsDiscoveryRequest)
@@ -603,17 +610,26 @@ otbrError NetworkDiagHandler::Process()
                 {
                     if (child.mDeviceTypeFtd && (mDiagSet.find(child.mRloc16) == mDiagSet.end()))
                     {
+                        otIp6Address reedAddr;
+                        DiagInfo     info = {};
+
+                        memcpy(&reedAddr, otThreadGetRloc(mInstance), sizeof(reedAddr));
+                        reedAddr.mFields.m16[7] = htons(child.mRloc16);
+                        VerifyOrExit(otThreadSendDiagnosticGet(mInstance, &reedAddr, mDiagReqTlvs, mDiagReqTlvsCount,
+                                                               NetworkDiagHandler::DiagnosticResponseHandler,
+                                                               this) == OT_ERROR_NONE,
+                                     error = OTBR_ERROR_REST);
+
                         // prepare placeholder for expected result from REED
                         otbrLogWarning("%s:%d - %s - have REED 0x%04x.", __FILE__, __LINE__, __func__, child.mRloc16);
-                        DiagInfo info           = {};
                         mDiagSet[child.mRloc16] = info;
                         mRetries                = 0;
                         complete                = false;
+                        mIp6address             = reedAddr;
+                        mTimeLastAttempt        = steady_clock::now();
                         // start retrying to get DiagReq response from REEDs
-                        mRequestState = RequestState::kWaiting;
-                        // mDiagQueryRequestState = RequestState::kWaiting;
-                        memcpy(&mIp6address, otThreadGetRloc(mInstance), sizeof(mIp6address));
-                        mIp6address.mFields.m16[7] = htons(child.mRloc16);
+                        mRequestState          = RequestState::kWaiting;
+                        mDiagQueryRequestState = RequestState::kWaiting;
                         // we can only have a single DiagReq pending
                         ExitNow();
                     }
@@ -621,11 +637,16 @@ otbrError NetworkDiagHandler::Process()
             }
         }
 
+        mDiagQueryRequestState = RequestState::kDone;
+        otbrLogWarning("%s:%d - %s - changed to DiagQuery state %d.", __FILE__, __LINE__, __func__,
+                       mDiagQueryRequestState);
+
         OT_FALL_THROUGH;
 
     case RequestState::kDone:
         // check if we already have responses to all retries
         IsDiagSetComplete(complete);
+        break;
 
         /*
         Use only for unicast retries during discovery or known rloc16. Move elsewhere.
