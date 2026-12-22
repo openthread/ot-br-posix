@@ -460,7 +460,7 @@ TEST_F(NcpHostApi, LeaveWithEraseWhenAllTidsAreInUse)
 {
     otError                                     error          = OT_ERROR_FAILED;
     bool                                        resultReceived = false;
-    otbr::MainloopContext                       mainloop;
+    otbr::MainloopContext                       mainloop{};
     otbr::Netif::Dependencies                  &netifDependencies = mNcpHost;
     const uint8_t                               packet[]          = {0x60, 0x00, 0x00, 0x00};
     otbr::Host::ThreadHost::AsyncResultReceiver receiver          = [&resultReceived, &error](otError            aError,
@@ -502,6 +502,7 @@ TEST_F(NcpHostApi, LeaveWithEraseWhenAllTidsAreInUse)
     EXPECT_NE(netifDependencies.Ip6Send(packet, sizeof(packet)), OTBR_ERROR_NONE);
 
     completeDetach();
+    EXPECT_NE(mFakeInterface.mLastCmd, SPINEL_CMD_NET_CLEAR);
     answerErase();
     MainloopProcessUntil(mainloop, /* aTimeoutSec */ 1, [&resultReceived]() { return resultReceived; });
     EXPECT_TRUE(resultReceived);
