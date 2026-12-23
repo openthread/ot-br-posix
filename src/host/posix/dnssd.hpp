@@ -75,9 +75,15 @@ public:
     void Start(void);
 
     /**
-     * Stops the `DnssdPlatform` module
+     * Stops the `DnssdPlatform` module.
      */
     void Stop(void);
+
+    /**
+     * Deinitializes the `DnssdPlatform` module, clearing cached subscriptions
+     * and callbacks bound to a finalized OpenThread instance.
+     */
+    void Deinit(void);
 
     /**
      * Gets the singleton `DnssdPlatform` instance.
@@ -435,8 +441,8 @@ private:
     State                                            mState;
     bool                                             mRunning;
     TaskRunner                                       mTaskRunner;
-    bool                                             mServiceSubscriptionUpdateTaskPosted;
-    bool                                             mHostSubscriptionUpdateTaskPosted;
+    TaskRunner::TaskId                               mServiceSubscriptionUpdateTaskId;
+    TaskRunner::TaskId                               mHostSubscriptionUpdateTaskId;
     Mdns::Publisher::State                           mPublisherState;
     DnssdStateChangeCallback                         mStateChangeCallback;
     uint64_t                                         mSubscriberId;
