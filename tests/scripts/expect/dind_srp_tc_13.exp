@@ -289,24 +289,26 @@ def parse_name(data, offset):
     visited = set()
     while True:
         if offset >= len(data) or offset in visited:
-            break
+            return '.'.join(parts), len(data)
         visited.add(offset)
         length = data[offset]
         if (length & 0xc0) == 0xc0:
             if offset + 2 > len(data):
-                break
+                return '.'.join(parts), len(data)
             if not is_compressed:
                 start_offset = offset + 2
                 is_compressed = True
             pointer = struct.unpack('!H', data[offset:offset+2])[0] & 0x3fff
             offset = pointer
+        elif (length & 0xc0) != 0:
+            return '.'.join(parts), len(data)
         elif length == 0:
             if not is_compressed:
                 start_offset = offset + 1
             break
         else:
             if offset + 1 + length > len(data):
-                break
+                return '.'.join(parts), len(data)
             parts.append(data[offset+1:offset+1+length].decode('utf-8', errors='ignore'))
             offset += 1 + length
     return '.'.join(parts), start_offset
@@ -314,14 +316,42 @@ def parse_name(data, offset):
 def skip_name(data, offset):
     while True:
         if offset >= len(data):
-            return offset
+            return len(data) + 1
         length = data[offset]
         if (length & 0xc0) == 0xc0:
             return offset + 2
+        elif (length & 0xc0) != 0:
+            return len(data) + 1
         elif length == 0:
             return offset + 1
         else:
             offset += 1 + length
+
+def parse_rrs(data, offset, count):
+    records = []
+    for _ in range(count):
+        if offset >= len(data):
+            return records, len(data)
+        name, offset = parse_name(data, offset)
+        if offset + 10 > len(data):
+            return records, len(data)
+        rtype, rclass, ttl, rdlen = struct.unpack('!HHIH', data[offset:offset+10])
+        offset += 10
+        if offset + rdlen > len(data):
+            return records, len(data)
+        rdata_offset = offset
+        rdata = data[offset:offset+rdlen]
+        offset += rdlen
+        records.append({
+            'name': name,
+            'type': rtype,
+            'class': rclass,
+            'ttl': ttl,
+            'rdata': rdata,
+            'rdata_offset': rdata_offset,
+            'rdlen': rdlen
+        })
+    return records, offset
 
 def parse_dns_packet(data):
     if len(data) < 12:
@@ -334,29 +364,43 @@ def parse_dns_packet(data):
     for _ in range(qdcount):
         offset = skip_name(data, offset)
         offset += 4
-    answers = []
-    for _ in range(ancount):
-        name, offset = parse_name(data, offset)
-        if offset + 10 > len(data):
-            break
-        rtype, rclass, ttl, rdlen = struct.unpack('!HHIH', data[offset:offset+10])
-        offset += 10
-        rdata = data[offset:offset+rdlen]
-        offset += rdlen
-        answers.append({
-            'name': name,
-            'type': rtype,
-            'class': rclass,
-            'ttl': ttl,
-            'rdata': rdata
-        })
-    return rcode, answers
+        if offset > len(data):
+            return None
+    answers, offset = parse_rrs(data, offset, ancount)
+    authorities, offset = parse_rrs(data, offset, nscount)
+    additionals, offset = parse_rrs(data, offset, arcount)
+    return rcode, answers, authorities, additionals
 
-def query_mdns_key(name):
+def nsec_has_type(data, rdata_offset, rdlen, rrtype):
+    rdata_end = rdata_offset + rdlen
+    if rdata_end > len(data):
+        return None
+    pos = skip_name(data, rdata_offset)
+    if pos >= rdata_end:
+        return None
+    target_window = rrtype >> 8
+    target_byte = (rrtype & 0xff) >> 3
+    target_mask = 0x80 >> (rrtype & 7)
+    while pos < rdata_end:
+        if pos + 2 > rdata_end:
+            return None
+        window = data[pos]
+        bitmap_len = data[pos + 1]
+        pos += 2
+        if bitmap_len == 0 or bitmap_len > 32 or pos + bitmap_len > rdata_end:
+            return None
+        if window == target_window:
+            return target_byte < bitmap_len and bool(data[pos + target_byte] & target_mask)
+        pos += bitmap_len
+    return False
+
+def query_mdns_key(name, max_attempts=5, attempt_timeout=2.0):
     MCAST_GRP = 'ff02::fb'
     MCAST_PORT = 5353
+    stripped_name = name.strip('.')
+    target_name = stripped_name.lower()
     header = struct.pack('!HHHHHH', 0, 0, 1, 0, 0, 0)
-    parts = name.strip('.').split('.')
+    parts = stripped_name.split('.')
     query_name = b''
     for part in parts:
         query_name += struct.pack('B', len(part)) + part.encode('utf-8')
@@ -365,46 +409,53 @@ def query_mdns_key(name):
     packet = header + question
 
     sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    except AttributeError:
-        pass
-    sock.bind(('::', 5353))
-    if_index = socket.if_nametoindex('eth0')
-    mreq = socket.inet_pton(socket.AF_INET6, MCAST_GRP) + struct.pack('@I', if_index)
-    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, mreq)
-
-    sock.sendto(packet, (MCAST_GRP, MCAST_PORT, 0, if_index))
-    sock.settimeout(2.0)
-    start_time = time.time()
-    while time.time() - start_time < 3.0:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            data, addr = sock.recvfrom(2048)
-            res = parse_dns_packet(data)
-            if res is None:
-                continue
-            rcode, answers = res
-            if rcode != 0:
-                continue
-            # If answers are returned, make sure they are valid
-            has_relevant_answer = False
-            for ans in answers:
-                if ans['name'].lower() == name.lower():
-                    if ans['type'] == 25:
-                        print("OK: Found valid KEY record answer")
-                        sys.exit(0)
-                    elif ans['type'] == 47:
-                        has_relevant_answer = True
-            if has_relevant_answer:
-                print("OK: Received valid mDNS response (RCODE=0, 0 answers)")
-                sys.exit(0)
-        except socket.timeout:
-            break
-    print("FAIL: No valid response received")
-    sys.exit(1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        except AttributeError:
+            pass
+        sock.bind(('::', 5353))
+        if_index = socket.if_nametoindex('eth0')
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, if_index)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+        mreq = socket.inet_pton(socket.AF_INET6, MCAST_GRP) + struct.pack('@I', if_index)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_JOIN_GROUP, mreq)
 
-query_mdns_key('host-test-1.local')
+        for _ in range(max_attempts):
+            sock.sendto(packet, (MCAST_GRP, MCAST_PORT, 0, if_index))
+            attempt_deadline = time.monotonic() + attempt_timeout
+            while True:
+                remaining = attempt_deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
+                try:
+                    data, addr = sock.recvfrom(4096)
+                except socket.timeout:
+                    break
+                res = parse_dns_packet(data)
+                if res is None:
+                    continue
+                rcode, answers, authorities, additionals = res
+                if rcode != 0:
+                    continue
+                for ans in answers:
+                    if ans['name'].lower() == target_name and ans['type'] == 25 and ans['ttl'] > 0:
+                        print("OK: Found valid KEY record answer")
+                        return 0
+                for rr in answers + additionals:
+                    if rr['name'].lower() == target_name and rr['type'] == 47 and rr['ttl'] > 0:
+                        if nsec_has_type(data, rr['rdata_offset'], rr['rdlen'], 25) is False:
+                            print("OK: Received valid mDNS response (RCODE=0, 0 answers)")
+                            return 0
+    finally:
+        sock.close()
+    print("FAIL: No valid response received")
+    return 1
+
+if __name__ == '__main__':
+    sys.exit(query_mdns_key('host-test-1.local'))
 }
 
 set status [catch {exec docker exec -i $test_client python3 -c $py_mdns_check_key} output]
