@@ -40,5 +40,9 @@ if(OTBR_REST AND NOT APPLE)
     add_subdirectory(rest)
 endif()
 
+if(OTBR_WEB)
+    add_subdirectory(web)
+endif()
+
 add_subdirectory(tools)
 add_subdirectory(gtest)

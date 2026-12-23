@@ -333,52 +333,64 @@
             <!-- TLV Checkboxes -->
             <div class="checkbox-container">
               <p>TLV List:</p>
-              <md-checkbox ng-model="detailList.mode.title">mode</md-checkbox>
-              <md-checkbox ng-model="detailList.connectivity.title">connectivity</md-checkbox>
-              <md-checkbox ng-model="detailList.route.title">route</md-checkbox>
-              <md-checkbox ng-model="detailList.leaderData.title">leaderData</md-checkbox>
-              <md-checkbox ng-model="detailList.networkData.title">networkData</md-checkbox>
-              <md-checkbox ng-model="detailList.ipv6Addresses.title">ipv6Addresses</md-checkbox>
-              <md-checkbox ng-model="detailList.macCounters.title">macCounters</md-checkbox>
-              <md-checkbox ng-model="detailList.batteryLevel.title">batteryLevel</md-checkbox>
-              <md-checkbox ng-model="detailList.supplyVoltage.title">supplyVoltage</md-checkbox>
-              <md-checkbox ng-model="detailList.childTable.title">childTable</md-checkbox>
-              <md-checkbox ng-model="detailList.channelPages.title">channelPages</md-checkbox>
-              <md-checkbox ng-model="detailList.maxChildTimeout.title">maxChildTimeout</md-checkbox>
-              <md-checkbox ng-model="detailList.lDevIdSubject.title">lDevIdSubject</md-checkbox>
-              <md-checkbox ng-model="detailList.iDevIdCert.title">iDevIdCert</md-checkbox>
-              <md-checkbox ng-model="detailList.eui64.title">eui64</md-checkbox>
-              <md-checkbox ng-model="detailList.version.title">version</md-checkbox>
-              <md-checkbox ng-model="detailList.vendorName.title">vendorName</md-checkbox>
-              <md-checkbox ng-model="detailList.vendorModel.title">vendorModel</md-checkbox>
-              <md-checkbox ng-model="detailList.vendorSwVersion.title">vendorSwVersion</md-checkbox>
-              <md-checkbox ng-model="detailList.threadStackVersion.title">threadStackVersion</md-checkbox>
-              <md-checkbox ng-model="detailList.children.title">children</md-checkbox>
-              <md-checkbox ng-model="detailList.childIpv6Addresses.title">childIpv6Addresses</md-checkbox>
-              <md-checkbox ng-model="detailList.routerNeighbors.title">routerNeighbors</md-checkbox>
-              <md-checkbox ng-model="detailList.mleCounters.title">mleCounters</md-checkbox>
+              <md-checkbox ng-model="detailList.mode.title" ng-change="saveTlvSelection()">mode</md-checkbox>
+              <md-checkbox ng-model="detailList.connectivity.title" ng-change="saveTlvSelection()">connectivity</md-checkbox>
+              <md-checkbox ng-model="detailList.route.title" ng-change="saveTlvSelection()">route</md-checkbox>
+              <md-checkbox ng-model="detailList.leaderData.title" ng-change="saveTlvSelection()">leaderData</md-checkbox>
+              <md-checkbox ng-model="detailList.networkData.title" ng-change="saveTlvSelection()">networkData</md-checkbox>
+              <md-checkbox ng-model="detailList.ipv6Addresses.title" ng-change="saveTlvSelection()">ipv6Addresses</md-checkbox>
+              <md-checkbox ng-model="detailList.macCounters.title" ng-change="saveTlvSelection()">macCounters</md-checkbox>
+              <md-checkbox ng-model="detailList.batteryLevel.title" ng-change="saveTlvSelection()">batteryLevel</md-checkbox>
+              <md-checkbox ng-model="detailList.supplyVoltage.title" ng-change="saveTlvSelection()">supplyVoltage</md-checkbox>
+              <md-checkbox ng-model="detailList.childTable.title" ng-change="saveTlvSelection()">childTable</md-checkbox>
+              <md-checkbox ng-model="detailList.channelPages.title" ng-change="saveTlvSelection()">channelPages</md-checkbox>
+              <md-checkbox ng-model="detailList.maxChildTimeout.title" ng-change="saveTlvSelection()">maxChildTimeout</md-checkbox>
+              <md-checkbox ng-model="detailList.lDevIdSubject.title" ng-change="saveTlvSelection()">lDevIdSubject</md-checkbox>
+              <md-checkbox ng-model="detailList.iDevIdCert.title" ng-change="saveTlvSelection()">iDevIdCert</md-checkbox>
+              <md-checkbox ng-model="detailList.eui.title" ng-change="saveTlvSelection()">eui</md-checkbox>
+              <md-checkbox ng-model="detailList.threadVersion.title" ng-change="saveTlvSelection()">threadVersion</md-checkbox>
+              <md-checkbox ng-model="detailList.vendorName.title" ng-change="saveTlvSelection()">vendorName</md-checkbox>
+              <md-checkbox ng-model="detailList.vendorModel.title" ng-change="saveTlvSelection()">vendorModel</md-checkbox>
+              <md-checkbox ng-model="detailList.vendorSwVersion.title" ng-change="saveTlvSelection()">vendorSwVersion</md-checkbox>
+              <md-checkbox ng-model="detailList.threadStackVersion.title" ng-change="saveTlvSelection()">threadStackVersion</md-checkbox>
+              <md-checkbox ng-model="detailList.children.title" ng-change="saveTlvSelection()">children</md-checkbox>
+              <md-checkbox ng-model="detailList.childIpv6Addresses.title" ng-change="saveTlvSelection()">childIpv6Addresses</md-checkbox>
+              <md-checkbox ng-model="detailList.routerNeighbors.title" ng-change="saveTlvSelection()">routerNeighbors</md-checkbox>
+              <md-checkbox ng-model="detailList.mleCounters.title" ng-change="saveTlvSelection()">mleCounters</md-checkbox>
             </div>
 
 
             <button ng-disabled="!graphisReady" class="mdl-button mdl-js-button mdl-button--raised" ng-click="reloadGraph()">Reload</button>
+
+            <div class="topology-status" ng-if="topologyStatus.summary"
+                 ng-class="{'topology-status--error': topologyStatus.hasError, 'topology-status--warning': !topologyStatus.hasError && (topologyStatus.isStale || topologyStatus.isPartial || topologyStatus.warnings.length > 0)}">
+              <div class="topology-status-summary">
+                <span class="topology-stale-badge" ng-if="topologyStatus.isStale">STALE</span>
+                <span>{{ topologyStatus.summary }}</span>
+              </div>
+              <ul class="topology-warning-list" ng-if="topologyStatus.warnings.length > 0">
+                <li ng-repeat="warning in topologyStatus.warnings track by $index">{{ warning }}</li>
+              </ul>
+            </div>
 
           </div>
 
         </div>
 
         <div class="mdl-graphs mdl-shadow--1dp  mdl-cell mdl-cell--9-col" ng-show="menu[6].show">
-          <div ng-show="graphisReady" class="d3graph" id="topograph">
+          <div ng-show="graphisReady && hasTopologyGraph" class="d3graph" id="topograph">
           </div>
 
+          <div ng-show="graphisReady && !hasTopologyGraph" class="topology-empty-state">
+            <p>{{ topologyStatus.summary || 'No topology data available.' }}</p>
+          </div>
 
           <div ng-show="!graphisReady" class="load_content">
             <div class="mdl-spinner mdl-js-spinner is-active"></div>
-
-
           </div>
 
         </div>
-        <div ng-show="graphisReady && menu[6].show " class="demo-cards  mdl-cell  mdl-cell--top mdl-cell--3-col mdl-cell--8-col-tablet mdl-grid mdl-grid--no-spacing">
+        <div ng-show="graphisReady && hasTopologyGraph && menu[6].show " class="demo-cards  mdl-cell  mdl-cell--top mdl-cell--3-col mdl-cell--8-col-tablet mdl-grid mdl-grid--no-spacing">
           <div class="demo-updates mdl-card mdl-shadow--1dp mdl-cell mdl-cell--3-col mdl-cell--3-col-tablet mdl-cell--12-col-desktop">
             <div class="detailContainer">
                 <div class="detailElement" ng-if="isObject(detailList) && isObject(nodeDetailInfo)  "ng-repeat="(key, data) in detailList track by $index">
