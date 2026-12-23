@@ -62,6 +62,10 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 18
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 300
       run: tests/scripts/bootstrap.sh
     - name: Build
       run: tests/scripts/check-raspbian

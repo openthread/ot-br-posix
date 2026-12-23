@@ -122,19 +122,27 @@ jobs:
         key: "_test_complete_${{ steps.unique_action_id.outputs.id }}"
     - name: Build OTBR Docker Image
       if: ${{ success() && steps.check_cache_result.outputs.cache-hit != 'true' }}
+      timeout-minutes: 45
+      shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_ATTEMPTS: 2
+        OT_RETRY_TIMEOUT: 1200
+        OTBR_OPTIONS: ${{ matrix.otbr_options }}
+        OTBR_MDNS: ${{ matrix.otbr_mdns }}
       run: |
-        otbr_options="${{ matrix.otbr_options }}"
         otbr_image_name="otbr-ot12-backbone-ci"
         docker build -t "${otbr_image_name}" -f etc/docker/test/Dockerfile . \
           --build-arg BORDER_ROUTING=1 \
           --build-arg INFRA_IF_NAME=eth0 \
           --build-arg REFERENCE_DEVICE=1 \
           --build-arg OT_BACKBONE_CI=1 \
-          --build-arg NAT64="${{ matrix.internet }}" \
-          --build-arg MDNS="${{ matrix.otbr_mdns }}" \
-          --build-arg OTBR_OPTIONS="${otbr_options} -DCMAKE_CXX_FLAGS='-DOPENTHREAD_CONFIG_DNSSD_SERVER_BIND_UNSPECIFIED_NETIF=1'"
+          --build-arg NAT64="${NAT64}" \
+          --build-arg MDNS="${OTBR_MDNS}" \
+          --build-arg OTBR_OPTIONS="${OTBR_OPTIONS} -DCMAKE_CXX_FLAGS='-DOPENTHREAD_CONFIG_DNSSD_SERVER_BIND_UNSPECIFIED_NETIF=1'"
     - name: Bootstrap OpenThread Test
       if: ${{ success() && steps.check_cache_result.outputs.cache-hit != 'true' }}
+      timeout-minutes: 12
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       run: |
         sudo apt-get update
         sudo apt-get --no-install-recommends install -y python3-setuptools python3-wheel ninja-build
@@ -147,6 +155,8 @@ jobs:
         (cd third_party/openthread/repo && ./script/test build)
     - name: Get Thread-Wireshark
       if: ${{ success() && steps.check_cache_result.outputs.cache-hit != 'true' }}
+      timeout-minutes: 12
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       run: |
         (cd third_party/openthread/repo && ./script/test get_thread_wireshark)
     - name: Run Test

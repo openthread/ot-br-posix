@@ -56,8 +56,11 @@ jobs:
         submodules: recursive
         persist-credentials: false
     - name: Bootstrap
+      timeout-minutes: 22
+      shell: bash ./third_party/openthread/repo/script/retry {0}
       env:
         BUILD_TARGET: "docker-check"
+        OT_RETRY_TIMEOUT: 360
       run: tests/scripts/bootstrap.sh
     - name: Check
       run: tests/scripts/check-docker
