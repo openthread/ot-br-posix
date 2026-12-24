@@ -4,7 +4,7 @@
 
 OpenThread Border Router (OTBR) is an open-source implementation of a Thread Border Router, which connects a Thread network to other IP-based networks (e.g., Wi-Fi or Ethernet). It provides end-to-end IP connectivity, DNS-based service discovery (mDNS/SRP), DHCPv6 Prefix Delegation, NAT64, and External Thread Commissioning.
 
-The project is primarily written in C++11 and C99, and is designed to run on POSIX-compliant operating systems like Linux. It leverages the OpenThread stack and provides additional services to act as a border router.
+The project is primarily written in C++17 and C99, and is designed to run on POSIX-compliant operating systems like Linux. It leverages the OpenThread stack and provides additional services to act as a border router.
 
 ### Key Components
 
@@ -53,7 +53,7 @@ OTBR uses a comprehensive test suite including unit tests and simulation-based i
 
 ### Coding Style
 
-OTBR follows the OpenThread coding conventions, which are enforced using `clang-format`.
+OTBR follows the OpenThread coding conventions in [STYLE_GUIDE.md](STYLE_GUIDE.md), which are enforced using `clang-format`.
 
 - **Indentation**: 4 spaces.
 - **Naming**:

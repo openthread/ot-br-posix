@@ -18,7 +18,7 @@
 - C
   - OpenThread uses and enforces the ISO9899:1999 (aka ISO C99, C99) C language standard as the minimum.
 - C++
-  - OpenThread uses and enforces the ISO14882:2011 (aka ISO C++11, C++11) C++ language standard as the minimum.
+  - OpenThread uses and enforces the ISO/IEC 14882:2017 (aka ISO C++17, C++17) C++ language standard as the minimum.
 - Extensions
   - Wherever possible, toolchain-specific (e.g GCC/GNU) extensions or the use of later standards shall be avoided or shall be leveraged through toolchain-compatibility preprocessor macros.
 
@@ -72,6 +72,9 @@
   - The symbol used for the guard should be the file name, converted to all uppercase, with any spaces (“ “) or dots (“.”) converted to underscores (“\_”).
 - Function and Method Prototypes
   - All void functions or methods shall explicitly declare and specify the void type keyword.
+- Unused Parameters and Variables
+  - In C files and headers shared with C, unused parameters and variables shall use the `OT_UNUSED_VARIABLE` macro. When used for unused parameters, `OT_UNUSED_VARIABLE` (or `OTBR_UNUSED_VARIABLE` in C++) shall be placed at the top of a function or method before all local variable declarations.
+  - In C++ code, `[[maybe_unused]]` may be used for unused or conditionally used (for example, `#if`-guarded or `assert`-only) parameters and variables, placed before the declaration (for example, `[[maybe_unused]] int aParam`). Existing `OTBR_UNUSED_VARIABLE` and `OT_UNUSED_VARIABLE` usages remain valid and do not require bulk rewrites.
 
 ### C
 
@@ -95,8 +98,17 @@
   - Wherever possible and practical, C++ style casts should be used and preferred to the C style cast equivalent.
 - Avoid `using namespace` Statements in Headers
   - The C++ `using namespace` statement should not be used outside of object scope inside header files.
+- C++17 Attributes
+  - Use `[[nodiscard]]` on C++ types, functions, and methods where ignoring the return value risks resource leaks or missed errors. Continue using `OT_MUST_USE_RESULT` in C headers and headers shared with C.
+  - Use `[[fallthrough]];` in C++ `switch` statements to mark intentional case fallthrough. Continue using `OT_FALL_THROUGH` in C files and headers shared with C; existing `OT_FALL_THROUGH` usages in C++ remain valid and do not require bulk rewrites.
+- Inline `static constexpr` Data Members
+  - In C++17, `static constexpr` class data members are implicitly `inline` and do not require out-of-line definitions in `.cpp` files. Define class-scoped compile-time constants in-class with `static constexpr`; existing out-of-line definitions may be removed incrementally and do not require bulk rewrites.
+- C++17 Standard Library Compatibility
+  - C++17 standard library features used in `ot-br-posix` should remain compatible with GCC 7 on Ubuntu Bionic Docker CI. Features supported in GCC 7, such as `std::optional` and `std::string_view`, may be used; avoid library features unavailable in GCC 7 or requiring separate linkage, such as `std::filesystem` and `std::from_chars`.
 
 ## Tightly-constrained Systems and Shared Infrastructure
+
+The constraints in this section apply to tightly-constrained embedded OpenThread code rather than POSIX host code in `ot-br-posix`, which uses the C++ Standard Library and does not enforce `-fno-exceptions` or `-fno-rtti`.
 
 - Heap-based resource allocation should be avoided.
 - There shall be no direct or indirect use of recursive function calls.
@@ -146,6 +158,7 @@
   - All scoped (i.e. stack) variable declarations should be placed together at the top of the enclosing scope in which they are used.
   - There shall be an empty line after all such variable declarations.
   - The names of all variable declarations should be left aligned.
+  - Exception: C++17 `if` statements with an initializer (`if (init; cond)`) are permitted selectively for localized lookup-and-check patterns (for example, `if (auto it = map.find(key); it != map.end())`). This aligns with the Object Scope rule. Multi-step error flows should still preserve the single-exit `SuccessOrExit` and `VerifyOrExit` pattern with local variables declared at the top of the enclosing scope.
 - Data Member declarations
   - All data member declarations should be placed together.
   - The names of all data member declarations should be left aligned.
@@ -155,6 +168,8 @@
   - Statements should never be on the same line following a closing brace.
 - Keywords
   - There should be a single space after language-reserved keywords (for, while, if, etc).
+- Namespaces
+  - Nested namespaces shall remain non-compact (separate `namespace` blocks rather than `namespace otbr::Sub`) for consistency across the codebase.
 
 ## Comments
 
