@@ -60,22 +60,44 @@ jobs:
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
     - name: Bootstrap
-      timeout-minutes: 25
+      timeout-minutes: 40
       shell: bash ./third_party/openthread/repo/script/retry {0}
       env:
         MDNS_FLAG: ${{ matrix.mdns }}
+        OT_RETRY_TIMEOUT: 660
       run: |
-        docker build -t otbr-dind-runner -f etc/docker/test/Dockerfile.dind_runner .
+        docker stop -t 30 otbr-dind >/dev/null 2>&1 || true
         docker rm -f otbr-dind >/dev/null 2>&1 || true
-        docker run -d --privileged --name otbr-dind \
+        docker build -t otbr-dind-runner -f etc/docker/test/Dockerfile.dind_runner .
+        docker run -d --init --privileged --name otbr-dind \
+          --entrypoint dockerd \
           -v "$(pwd)":/usr/src/ot-br-posix \
+          -v otbr-dind-cache:/var/lib/docker \
           -w /usr/src/ot-br-posix \
           -e DOCKER_HOST=unix:///var/run/docker.sock \
           otbr-dind-runner \
-          sh -c "dockerd --host=unix:///var/run/docker.sock >/dev/null 2>&1"
-        docker exec otbr-dind ./tests/scripts/test_dind_dns_sd.sh --setup-only ${MDNS_FLAG}
+          --host=unix:///var/run/docker.sock
+        docker_ready=0
+        for _ in {1..30}; do
+          if docker exec otbr-dind docker info >/dev/null 2>&1; then
+            docker_ready=1
+            break
+          fi
+          if [[ "$(docker inspect -f '{{.State.Running}}' otbr-dind 2>/dev/null || true)" != "true" ]]; then
+            break
+          fi
+          sleep 1
+        done
+        if [[ "${docker_ready}" -ne 1 ]]; then
+          echo "ERROR: inner dockerd in otbr-dind failed to become ready" >&2
+          docker logs otbr-dind || true
+          docker rm -f otbr-dind >/dev/null 2>&1 || true
+          docker volume rm -f otbr-dind-cache >/dev/null 2>&1 || true
+          exit 1
+        fi
+        docker exec otbr-dind ./tests/scripts/test_dind_dns_sd.sh --setup-only ${MDNS_FLAG:+"${MDNS_FLAG}"}
     - name: Run DinD Integration Test
       env:
         MDNS_FLAG: ${{ matrix.mdns }}
       run: |
-        docker exec otbr-dind ./tests/scripts/test_dind_dns_sd.sh --run-only ${MDNS_FLAG}
+        docker exec otbr-dind ./tests/scripts/test_dind_dns_sd.sh --run-only ${MDNS_FLAG:+"${MDNS_FLAG}"}
