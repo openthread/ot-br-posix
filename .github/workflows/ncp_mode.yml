@@ -70,8 +70,10 @@ jobs:
       run: |
         OTBR_BUILD_DIR="./build/temp" script/cmake-build ${OTBR_OPTIONS}
     - name: Build OTBR Docker Image
-      timeout-minutes: 25
+      timeout-minutes: 40
       shell: bash ./third_party/openthread/repo/script/retry {0}
+      env:
+        OT_RETRY_TIMEOUT: 660
       run: |
         docker build -t otbr-ncp \
             -f ./etc/docker/test/Dockerfile . \
