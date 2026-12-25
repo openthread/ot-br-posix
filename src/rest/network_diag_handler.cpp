@@ -1929,7 +1929,7 @@ exit:
 
 void NetworkDiagHandler::GetHostName(DeviceInfo &aDeviceInfo)
 {
-#if OTBR_ENABLE_SRP_ADVERTISING_PROXY
+#if OTBR_ENABLE_SRP_SERVER
     const otSrpServerHost *host = nullptr;
     const otIp6Address    *addresses;
     uint8_t                addressesNum;
@@ -1964,7 +1964,7 @@ void NetworkDiagHandler::GetHostName(DeviceInfo &aDeviceInfo)
     }
 #else
     OTBR_UNUSED_VARIABLE(aDeviceInfo);
-#endif // OTBR_ENABLE_SRP_ADVERTISING_PROXY
+#endif // OTBR_ENABLE_SRP_SERVER
 }
 
 void NetworkDiagHandler::GetLocalCounters(otbr::rest::NetworkDiagnostics *aDeviceDiag)
