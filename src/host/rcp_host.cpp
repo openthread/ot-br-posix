@@ -40,8 +40,10 @@
 #include <openthread/border_routing.h>
 #include <openthread/dataset.h>
 #include <openthread/dnssd_server.h>
+#include <openthread/link.h>
 #include <openthread/link_metrics.h>
 #include <openthread/logging.h>
+#include <openthread/mdns.h>
 #include <openthread/nat64.h>
 #include <openthread/netdiag.h>
 #include <openthread/srp_server.h>
@@ -511,6 +513,8 @@ void RcpHost::Reset(void)
     mDetachGracefullyCallbacks.clear();
 
     gPlatResetReason = OT_PLAT_RESET_REASON_SOFTWARE;
+
+    CaptureInstanceSettings();
 
     otSysDeinit();
     mInstance = nullptr;
@@ -1180,11 +1184,94 @@ exit:
 }
 #endif
 
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+// Returns whether `aName` is the local host name that the mDNS module generates from `aExtAddress`: "ot<extaddr>",
+// or that name followed by "-<number>", which is how a generated name is renamed to resolve a name conflict.
+static bool IsGeneratedMdnsLocalHostName(const char *aName, const otExtAddress &aExtAddress)
+{
+    bool        isGenerated   = false;
+    std::string generatedName = "ot";
+
+    for (uint8_t byte : aExtAddress.m8)
+    {
+        char hex[sizeof("00")];
+
+        snprintf(hex, sizeof(hex), "%02x", byte);
+        generatedName += hex;
+    }
+
+    VerifyOrExit(strncmp(aName, generatedName.c_str(), generatedName.size()) == 0);
+    aName += generatedName.size();
+
+    if (*aName != '\0')
+    {
+        VerifyOrExit(*aName == '-');
+        aName++;
+        VerifyOrExit(*aName != '\0');
+
+        for (; *aName != '\0'; aName++)
+        {
+            VerifyOrExit(*aName >= '0' && *aName <= '9');
+        }
+    }
+
+    isGenerated = true;
+
+exit:
+    return isGenerated;
+}
+#endif
+
+void RcpHost::CaptureInstanceSettings(void)
+{
+    // The settings below describe how this border router is deployed, not the Thread network it serves. They have
+    // no setter in this class to cache them: they are applied to the OpenThread instance directly, e.g. through the
+    // CLI or D-Bus. Read them from the instance that `Reset()` is about to replace, so that
+    // `ReapplyInstanceSettings()` can apply them to the new one.
+#if OTBR_ENABLE_NAT64
+    mIsNat64Enabled = otNat64GetTranslatorState(mInstance) != OT_NAT64_STATE_DISABLED;
+#endif
+#if OTBR_ENABLE_DNS_UPSTREAM_QUERY
+    mIsDnsUpstreamQueryEnabled = otDnssdUpstreamQueryIsEnabled(mInstance);
+#endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    mIsDhcp6PdEnabled = otBorderRoutingDhcp6PdGetState(mInstance) != OT_BORDER_ROUTING_DHCP6_PD_STATE_DISABLED;
+#endif
+#if OTBR_ENABLE_TREL
+    mIsTrelEnabled = otTrelIsEnabled(mInstance);
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    mIsLinkMetricsManagerEnabled = otLinkMetricsManagerIsEnabled(mInstance);
+#endif
+
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+    {
+        const char         *localHostName = otMdnsGetLocalHostName(mInstance);
+        const otExtAddress *extAddress    = otLinkGetExtendedAddress(mInstance);
+
+        mIsMdnsEnabled = otMdnsIsEnabled(mInstance);
+#if OTBR_ENABLE_BORDER_ROUTING
+        mIsMdnsAutoEnableMode = otMdnsGetAutoEnableMode(mInstance);
+#endif
+
+        // The mDNS module generates its default local host name from the extended address, and does so again for
+        // the new instance, whose extended address differs after a factory reset. Any other name was set
+        // explicitly.
+        mIsMdnsLocalHostNameSet = (localHostName != nullptr) && (extAddress != nullptr) &&
+                                  !IsGeneratedMdnsLocalHostName(localHostName, *extAddress);
+        mMdnsLocalHostName = mIsMdnsLocalHostNameSet ? localHostName : "";
+    }
+#endif
+
+    mAreInstanceSettingsCaptured = true;
+}
+
 void RcpHost::ReapplyInstanceSettings(void)
 {
-    // `Reset()` replaces the OpenThread instance. Apply the settings made on the previous instance through the
-    // setters above to the new one, so that the vendor name and model and the MeshCoP service identity survive a
-    // reset (e.g. a factory reset requested through REST or D-Bus) instead of reverting to the defaults.
+    // `Reset()` replaces the OpenThread instance. Apply the settings made on the previous instance to the new one,
+    // so that they survive a reset (e.g. a factory reset requested through REST or D-Bus) instead of reverting to
+    // the defaults: the vendor name and model and the MeshCoP service identity cached by the setters above, and
+    // the settings read from the previous instance by `CaptureInstanceSettings()`.
 #ifndef OTBR_VENDOR_NAME
     if (mIsVendorNameSet)
     {
@@ -1212,6 +1299,70 @@ void RcpHost::ReapplyInstanceSettings(void)
                                       static_cast<uint16_t>(mBorderAgentVendorTxtData.size()));
     }
 #endif
+
+    VerifyOrExit(mAreInstanceSettingsCaptured);
+
+#if OTBR_ENABLE_NAT64
+    otNat64SetEnabled(mInstance, mIsNat64Enabled);
+#endif
+#if OTBR_ENABLE_DNS_UPSTREAM_QUERY
+    otDnssdUpstreamQuerySetEnabled(mInstance, mIsDnsUpstreamQueryEnabled);
+#endif
+#if OTBR_ENABLE_DHCP6_PD && OTBR_ENABLE_BORDER_ROUTING
+    otBorderRoutingDhcp6PdSetEnabled(mInstance, mIsDhcp6PdEnabled);
+#endif
+#if OTBR_ENABLE_TREL
+    otTrelSetEnabled(mInstance, mIsTrelEnabled);
+#endif
+#if OTBR_ENABLE_LINK_METRICS_TELEMETRY
+    otLinkMetricsManagerSetEnabled(mInstance, mIsLinkMetricsManagerEnabled);
+#endif
+
+#if OTBR_ENABLE_MDNS_OPENTHREAD
+    {
+        // The platform has an infrastructure interface only with one of these features.
+#if OTBR_ENABLE_BORDER_ROUTING || OTBR_ENABLE_BACKBONE_ROUTER
+        uint32_t infraIfIndex = otSysGetInfraNetifIndex();
+#else
+        uint32_t infraIfIndex = 0;
+#endif
+
+        if (mIsMdnsLocalHostNameSet)
+        {
+            // The local host name can only be set while the mDNS module is disabled, and the new instance may
+            // have enabled it already (auto-enable mode).
+            if (otMdnsIsEnabled(mInstance))
+            {
+                ThreadHelper::LogOpenThreadResult("Disable mDNS to re-apply its local host name",
+                                                  otMdnsSetEnabled(mInstance, false, infraIfIndex));
+            }
+
+            ThreadHelper::LogOpenThreadResult("Re-apply mDNS local host name",
+                                              otMdnsSetLocalHostName(mInstance, mMdnsLocalHostName.c_str()));
+        }
+
+        if (mIsMdnsAutoEnableMode)
+        {
+#if OTBR_ENABLE_BORDER_ROUTING
+            // The mDNS module follows the infrastructure interface on its own.
+            otMdnsSetAutoEnableMode(mInstance, true);
+#endif
+        }
+        else if (!mIsMdnsEnabled || infraIfIndex != 0)
+        {
+            // An explicit request also takes the mDNS module out of the auto-enable mode.
+            ThreadHelper::LogOpenThreadResult("Re-apply mDNS state",
+                                              otMdnsSetEnabled(mInstance, mIsMdnsEnabled, infraIfIndex));
+        }
+        else
+        {
+            otbrLogWarning("Failed to re-enable mDNS: no infrastructure interface");
+        }
+    }
+#endif
+
+exit:
+    return;
 }
 
 void RcpHost::SetUdpForwardToHostCallback(UdpForwardToHostCallback aCallback)
