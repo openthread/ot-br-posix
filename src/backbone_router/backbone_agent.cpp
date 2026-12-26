@@ -62,6 +62,18 @@ void BackboneAgent::Init(void)
 #endif
 }
 
+void BackboneAgent::Deinit(void)
+{
+    bool wasPrimary = IsPrimary();
+
+    mBackboneRouterState = OT_BACKBONE_ROUTER_STATE_DISABLED;
+
+    if (wasPrimary)
+    {
+        OnResignPrimary();
+    }
+}
+
 void BackboneAgent::HandleThreadStateChanged(otChangedFlags aFlags)
 {
     if (aFlags & OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE)

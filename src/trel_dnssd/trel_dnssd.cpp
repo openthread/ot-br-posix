@@ -90,6 +90,12 @@ TrelDnssd::TrelDnssd(Host::RcpHost &aHost, Mdns::Publisher &aPublisher)
 
 void TrelDnssd::Initialize(std::string aTrelNetif)
 {
+    if (mCheckNetifReadyTaskId != 0)
+    {
+        mTaskRunner.Cancel(mCheckNetifReadyTaskId);
+        mCheckNetifReadyTaskId = 0;
+    }
+
     // Remove the subscription of the previous interface.
     UnsubscribeTrelService();
 
@@ -107,6 +113,48 @@ void TrelDnssd::Initialize(std::string aTrelNetif)
     {
         otbrLogDebug("Not initialized");
     }
+}
+
+void TrelDnssd::Deinit(void)
+{
+    if (mCheckNetifReadyTaskId != 0)
+    {
+        mTaskRunner.Cancel(mCheckNetifReadyTaskId);
+        mCheckNetifReadyTaskId = 0;
+    }
+
+    if (mRegisterInfo.IsPublished())
+    {
+        if (mMdnsPublisherReady)
+        {
+            UnpublishTrelService();
+        }
+        else
+        {
+            mRegisterInfo.mInstanceName.clear();
+        }
+    }
+    mRegisterInfo.Clear();
+
+    if (mMdnsPublisherReady)
+    {
+        UnsubscribeTrelService();
+    }
+    else
+    {
+        mSubscribedNetifIndex = 0;
+    }
+
+    if (mSubscriberId > 0)
+    {
+        mPublisher.RemoveSubscriptionCallbacks(mSubscriberId);
+        mSubscriberId = 0;
+    }
+
+    mPeers.clear();
+    mTrelNetif.clear();
+    mTrelNetifIndex     = 0;
+    mMdnsPublisherReady = false;
 }
 
 void TrelDnssd::StartBrowse(void)
@@ -193,7 +241,13 @@ exit:
 
 void TrelDnssd::HandleMdnsState(Mdns::Publisher::State aState)
 {
-    VerifyOrExit(aState == Mdns::Publisher::State::kReady);
+    if (aState != Mdns::Publisher::State::kReady)
+    {
+        mMdnsPublisherReady = false;
+        mRegisterInfo.mInstanceName.clear();
+        mSubscribedNetifIndex = 0;
+        ExitNow();
+    }
 
     otbrLogDebug("mDNS Publisher is Ready");
     mMdnsPublisherReady = true;
@@ -468,7 +522,10 @@ void TrelDnssd::CheckTrelNetifReady(void)
 
             otbrLogWarning("Netif %s is not ready (%s), will retry after %d seconds", mTrelNetif.c_str(),
                            strerror(errno), delay / 1000);
-            mTaskRunner.Post(Milliseconds(delay), [this]() { CheckTrelNetifReady(); });
+            mCheckNetifReadyTaskId = mTaskRunner.Post(Milliseconds(delay), [this]() {
+                mCheckNetifReadyTaskId = 0;
+                CheckTrelNetifReady();
+            });
         }
     }
 }

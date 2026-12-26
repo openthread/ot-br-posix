@@ -80,6 +80,12 @@ public:
     void Initialize(std::string aTrelNetif);
 
     /**
+     * This method deinitializes the TrelDnssd instance, clearing cached peers,
+     * subscriptions, and service registration state.
+     */
+    void Deinit(void);
+
+    /**
      * This method starts browsing for TREL peers.
      */
     void StartBrowse(void);
@@ -179,16 +185,17 @@ private:
     void     RemoveAllPeers(void);
     uint16_t CountDuplicatePeers(const Peer &aPeer);
 
-    Mdns::Publisher &mPublisher;
-    Host::RcpHost   &mHost;
-    TaskRunner       mTaskRunner;
-    std::string      mTrelNetif;
-    uint32_t         mTrelNetifIndex       = 0;
-    uint32_t         mSubscribedNetifIndex = 0; // The interface of the active subscription, 0 if there is none.
-    uint64_t         mSubscriberId         = 0;
-    RegisterInfo     mRegisterInfo;
-    PeerMap          mPeers;
-    bool             mMdnsPublisherReady = false;
+    Mdns::Publisher   &mPublisher;
+    Host::RcpHost     &mHost;
+    TaskRunner         mTaskRunner;
+    TaskRunner::TaskId mCheckNetifReadyTaskId = 0;
+    std::string        mTrelNetif;
+    uint32_t           mTrelNetifIndex       = 0;
+    uint32_t           mSubscribedNetifIndex = 0; // The interface of the active subscription, 0 if there is none.
+    uint64_t           mSubscriberId         = 0;
+    RegisterInfo       mRegisterInfo;
+    PeerMap            mPeers;
+    bool               mMdnsPublisherReady = false;
 };
 
 /**
