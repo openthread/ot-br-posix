@@ -72,12 +72,46 @@ if(NOT CMAKE_C_STANDARD)
     set(CMAKE_C_STANDARD_REQUIRED ON)
 endif()
 
-if(NOT CMAKE_CXX_STANDARD)
-    set(CMAKE_CXX_STANDARD 11)
-    set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_CXX_STANDARD OR "${CMAKE_CXX_STANDARD}" MATCHES "^(98|11|14)$")
+    set(CMAKE_CXX_STANDARD 17)
 endif()
-
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Toolchains setting CMAKE_CXX_COMPILER_FORCED skip compiler feature detection.
+function(otbr_require_cxx17 target scope)
+    if(CMAKE_CXX_COMPILE_FEATURES)
+        target_compile_features(${target} ${scope} cxx_std_17)
+    elseif(CMAKE_CXX17_STANDARD_COMPILE_OPTION)
+        string(CONCAT cxx_std_needs_17
+            "$<OR:"
+            "$<NOT:$<BOOL:$<TARGET_PROPERTY:CXX_STANDARD>>>,"
+            "$<STREQUAL:$<TARGET_PROPERTY:CXX_STANDARD>,98>,"
+            "$<STREQUAL:$<TARGET_PROPERTY:CXX_STANDARD>,11>,"
+            "$<STREQUAL:$<TARGET_PROPERTY:CXX_STANDARD>,14>"
+            ">"
+        )
+        if(CMAKE_CXX17_EXTENSION_COMPILE_OPTION
+           AND NOT "${CMAKE_CXX17_EXTENSION_COMPILE_OPTION}" STREQUAL "${CMAKE_CXX17_STANDARD_COMPILE_OPTION}")
+            set(cxx_ext_on
+                "$<OR:$<STREQUAL:$<TARGET_PROPERTY:CXX_EXTENSIONS>,>,$<BOOL:$<TARGET_PROPERTY:CXX_EXTENSIONS>>>"
+            )
+            set(cxx17_option
+                "$<IF:${cxx_ext_on},${CMAKE_CXX17_EXTENSION_COMPILE_OPTION},${CMAKE_CXX17_STANDARD_COMPILE_OPTION}>"
+            )
+        else()
+            set(cxx17_option "${CMAKE_CXX17_STANDARD_COMPILE_OPTION}")
+        endif()
+        target_compile_options(${target} ${scope}
+            "$<$<AND:$<COMPILE_LANGUAGE:CXX>,${cxx_std_needs_17}>:${cxx17_option}>"
+        )
+    elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+        target_compile_options(${target} ${scope} $<$<COMPILE_LANGUAGE:CXX>:-std=c++17>)
+    endif()
+endfunction()
+
+otbr_require_cxx17(otbr-config INTERFACE)
+
 set(CMAKE_EXE_LINKER_FLAGS "-rdynamic ${CMAKE_EXE_LINKER_FLAGS}")
 
 if (OTBR_COVERAGE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

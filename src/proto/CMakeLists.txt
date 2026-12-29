@@ -73,13 +73,7 @@ add_library(otbr-proto STATIC
     ${PROTO_HDRS}
 )
 
-if(Protobuf_VERSION AND (Protobuf_VERSION VERSION_GREATER_EQUAL 30.0 OR
-                         (Protobuf_VERSION VERSION_GREATER_EQUAL 6.30 AND
-                          Protobuf_VERSION VERSION_LESS 22.0)))
-    target_compile_features(otbr-proto PUBLIC cxx_std_17)
-elseif(Protobuf_VERSION AND Protobuf_VERSION VERSION_GREATER_EQUAL 4.22)
-    target_compile_features(otbr-proto PUBLIC cxx_std_14)
-endif()
+otbr_require_cxx17(otbr-proto PUBLIC)
 
 target_link_libraries(otbr-proto PUBLIC
     protobuf::libprotobuf-lite
