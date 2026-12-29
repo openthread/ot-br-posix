@@ -30,6 +30,8 @@
 
 #include "thread_host.hpp"
 
+#include <memory>
+
 #include <openthread/logging.h>
 #include <openthread/openthread-system.h>
 
@@ -66,12 +68,12 @@ std::unique_ptr<ThreadHost> ThreadHost::Create(const char                      *
     switch (coprocessorType)
     {
     case OT_COPROCESSOR_RCP:
-        host = MakeUnique<RcpHost>(aInterfaceName, aRadioUrls, aBackboneInterfaceName, aDryRun, aEnableAutoAttach,
-                                   aDataPath, aDaemonMode);
+        host = std::make_unique<RcpHost>(aInterfaceName, aRadioUrls, aBackboneInterfaceName, aDryRun, aEnableAutoAttach,
+                                         aDataPath, aDaemonMode);
         break;
 
     case OT_COPROCESSOR_NCP:
-        host = MakeUnique<NcpHost>(aInterfaceName, aBackboneInterfaceName, aDryRun, aDaemonMode);
+        host = std::make_unique<NcpHost>(aInterfaceName, aBackboneInterfaceName, aDryRun, aDaemonMode);
         break;
 
     default:

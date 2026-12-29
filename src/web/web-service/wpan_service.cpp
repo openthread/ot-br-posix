@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <memory>
 #include <sstream>
 
 #include <inttypes.h>

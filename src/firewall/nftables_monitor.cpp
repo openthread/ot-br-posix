@@ -31,6 +31,7 @@
 #include "firewall/nftables_monitor.hpp"
 
 #include <errno.h>
+#include <memory>
 #include <string.h>
 
 #include <linux/netfilter.h>
@@ -47,7 +48,7 @@ namespace otbr {
 namespace Firewall {
 
 NftablesMonitor::NftablesMonitor(std::string aTableName, DeletedHandler aHandler)
-    : mOwnedSocket(MakeUnique<MnlNetlinkSocket>())
+    : mOwnedSocket(std::make_unique<MnlNetlinkSocket>())
     , mSocket(*mOwnedSocket)
     , mTableName(std::move(aTableName))
     , mHandler(std::move(aHandler))

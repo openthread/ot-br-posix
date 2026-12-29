@@ -36,6 +36,7 @@
 #include "openthread-br/config.h"
 
 #include <errno.h>
+#include <memory>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>

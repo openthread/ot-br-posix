@@ -31,6 +31,7 @@
 #include "dbus/server/dbus_agent.hpp"
 
 #include <chrono>
+#include <memory>
 #include <thread>
 #include <unistd.h>
 
@@ -66,11 +67,11 @@ void DBusAgent::Init(void)
     switch (mDeps.mHost.GetCoprocessorType())
     {
     case OT_COPROCESSOR_RCP:
-        mThreadObject = MakeUnique<DBusThreadObjectRcp>(*mConnection, mInterfaceName, mDeps);
+        mThreadObject = std::make_unique<DBusThreadObjectRcp>(*mConnection, mInterfaceName, mDeps);
         break;
 
     case OT_COPROCESSOR_NCP:
-        mThreadObject = MakeUnique<DBusThreadObjectNcp>(*mConnection, mInterfaceName, mDeps);
+        mThreadObject = std::make_unique<DBusThreadObjectNcp>(*mConnection, mInterfaceName, mDeps);
         break;
 
     default:

@@ -32,6 +32,7 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <memory>
 #include <stdio.h>
 #include <string.h>
 
@@ -308,7 +309,7 @@ void RcpHost::Init(void)
     otBorderAgentSetMeshCoPServiceChangedCallback(mInstance, RcpHost::HandleMeshCoPServiceChanged, this);
     otBorderAgentEphemeralKeySetCallback(mInstance, RcpHost::HandleEpskcStateChanged, this);
 
-    mThreadHelper = MakeUnique<ThreadHelper>(mInstance, this);
+    mThreadHelper = std::make_unique<ThreadHelper>(mInstance, this);
 
     if (!mConfig.mDryRun)
     {

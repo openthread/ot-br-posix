@@ -41,6 +41,7 @@
 #endif
 
 #include <atomic>
+#include <memory>
 #include <signal.h>
 #include <stdint.h>
 #include <sys/time.h>
