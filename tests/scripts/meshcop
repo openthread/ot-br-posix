@@ -185,6 +185,26 @@ executable_or_die()
     [[ -x $1 ]] || die "Missing executable: $1"
 }
 
+wait_for_ot_ctl()
+{
+    local timeout_sec=30
+    local deadline=$((SECONDS + timeout_sec))
+    local output
+
+    while true; do
+        if output="$(sudo timeout 5 "${OT_CTL}" state 2>/dev/null)" \
+            && [[ ${output//$'\r'/} == *$'\n'Done ]]; then
+            return 0
+        fi
+
+        if ((SECONDS >= deadline)); then
+            die "ot-ctl did not become ready within ${timeout_sec}s"
+        fi
+
+        sleep 0.5
+    done
+}
+
 random_channel()
 {
     echo $((11 + "${RANDOM}" % 16))
@@ -278,6 +298,7 @@ test_setup()
 
     executable_or_die "${OTBR_AGENT_PATH}"
     executable_or_die "${OTBR_WEB_PATH}"
+    executable_or_die "${OT_CTL}"
 
     # Remove flashes
     sudo rm -vrf "${TEST_BASE}/tmp"
@@ -350,7 +371,7 @@ ba_start()
     )
 
     # wait for it to complete
-    sleep 10
+    wait_for_ot_ctl
 
     pidof ${OTBR_AGENT} || die "AGENT: failed to start"
     write_syslog "AGENT: start complete"
@@ -545,7 +566,7 @@ test_meshcop_service()
     sudo "${OT_CTL}" ba disable
     sleep 2
     sudo "${OT_CTL}" factoryreset
-    sleep 1
+    wait_for_ot_ctl
     sudo "${OT_CTL}" dataset init new
     sudo "${OT_CTL}" dataset networkname ${network_name}
     sudo "${OT_CTL}" dataset extpanid ${xpanid}

@@ -58,10 +58,31 @@ ot_ctl()
     sudo "${CMAKE_BINARY_DIR}"/src/agent/ot-ctl "$@"
 }
 
+wait_for_ot_ctl()
+{
+    local timeout_sec=30
+    local deadline=$((SECONDS + timeout_sec))
+    local output
+
+    while true; do
+        if output="$(sudo timeout 5 "${CMAKE_BINARY_DIR}"/src/agent/ot-ctl state 2>/dev/null)" \
+            && [[ ${output//$'\r'/} == *$'\n'Done ]]; then
+            return 0
+        fi
+
+        if ((SECONDS >= deadline)); then
+            echo >&2 "ERROR: ot-ctl did not become ready within ${timeout_sec}s"
+            return 1
+        fi
+
+        sleep 0.5
+    done
+}
+
 otbr_factoryreset()
 {
     ot_ctl factoryreset
-    timeout 2 bash -c "while ! ot_ctl state; do sleep 1; done"
+    wait_for_ot_ctl
 }
 
 scan_meshcop_service()
@@ -141,7 +162,7 @@ otbr_agent_service_start()
     local -r EXIT_CODE_SHOULD_RESTART=7
 
     sudo systemd-run --collect --no-ask-password -u test-otbr-agent -p "RestartForceExitStatus=$EXIT_CODE_SHOULD_RESTART" "${CMAKE_BINARY_DIR}"/src/agent/otbr-agent -d7 -I wpan0 -B eth0 "spinel+hdlc+forkpty://$(command -v ot-rcp)?forkpty-arg=1"
-    timeout 2 bash -c "while ! ot_ctl state; do sleep 1; done"
+    wait_for_ot_ctl
 }
 
 suite_setup()
@@ -159,8 +180,6 @@ suite_setup()
     trap on_exit EXIT
 
     sudo systemctl start avahi-daemon
-
-    export -f ot_ctl
 }
 
 test_ready_signal()
@@ -354,8 +373,7 @@ EOF
         | grep "int64 0"
     ot_ctl state | grep "leader"
 
-    ot_ctl factoryreset
-    sleep 1
+    otbr_factoryreset
 
     sudo dbus-send --system --dest=io.openthread.BorderRouter.wpan0 \
         --type=method_call --print-reply /io/openthread/BorderRouter/wpan0 \

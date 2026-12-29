@@ -52,6 +52,27 @@ at_exit()
     exit $EXIT_CODE
 }
 
+wait_for_ot_ctl()
+{
+    local timeout_sec=30
+    local deadline=$((SECONDS + timeout_sec))
+    local output
+
+    while true; do
+        if output="$(sudo timeout 5 "${OT_CTL}" state 2>/dev/null)" \
+            && [[ ${output//$'\r'/} == *$'\n'Done ]]; then
+            return 0
+        fi
+
+        if ((SECONDS >= deadline)); then
+            echo >&2 "ERROR: ot-ctl did not become ready within ${timeout_sec}s"
+            return 1
+        fi
+
+        sleep 0.5
+    done
+}
+
 trap at_exit INT TERM EXIT
 
 sudo "${OTBR_AGENT}" -I wpan0 -B lo -v -d 6 "spinel+hdlc+forkpty://${OT_RCP}?forkpty-arg=1" --auto-attach=invalid && exit 1
@@ -63,9 +84,9 @@ sudo chmod +r /etc/dbus-1/system.d/otbr-agent.conf
 sudo systemctl reload dbus
 
 sudo "${OTBR_AGENT}" -I wpan0 -B lo -v -d 6 "spinel+hdlc+forkpty://${OT_RCP}?forkpty-arg=1" &
-sleep 10
+wait_for_ot_ctl
 sudo "${OT_CTL}" factoryreset
-sleep 1
+wait_for_ot_ctl
 sudo "${OT_CTL}" dataset init new
 sudo "${OT_CTL}" dataset commit active
 sudo "${OT_CTL}" ifconfig up
@@ -76,6 +97,7 @@ sudo "${OT_CTL}" state | grep "leader"
 sudo killall otbr-agent
 sleep 10
 sudo "${OTBR_AGENT}" -I wpan0 -B lo -v -d 6 "spinel+hdlc+forkpty://${OT_RCP}?forkpty-arg=1" --auto-attach=0 &
+wait_for_ot_ctl
 sleep 10
 sudo "${OT_CTL}" state | grep "disabled"
 
@@ -91,5 +113,5 @@ sudo "${OTBR_AGENT}" -I wpan0 -B lo -v -d 6 "spinel+hdlc+forkpty://${OT_RCP}?for
 sleep 40
 sudo "${OT_CTL}" state | grep "leader"
 sudo "${OT_CTL}" reset
-sleep 1
+wait_for_ot_ctl
 sudo "${OT_CTL}" state | grep "disabled"
