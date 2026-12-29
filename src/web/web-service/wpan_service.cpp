@@ -848,7 +848,7 @@ std::string WpanService::escapeOtCliEscapable(const std::string &aArg)
         case '\t':
         case '\\':
             strbuf.sputc('\\');
-            // Fallthrough
+            [[fallthrough]];
         default:
             strbuf.sputc(c);
         }

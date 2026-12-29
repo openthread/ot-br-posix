@@ -136,7 +136,7 @@ void AddThreadDevice::Update(void)
             break;
         }
         mStatus = kActionStatusActive;
-        OT_FALL_THROUGH;
+        [[fallthrough]];
 
     case kActionStatusActive:
         joiner = mServices.GetCommissionerManager().FindJoiner(mJoiner);
