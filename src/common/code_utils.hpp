@@ -40,7 +40,6 @@
 #endif
 
 #include <assert.h>
-#include <memory>
 #include <stdlib.h>
 
 #include "common/logging.hpp"
@@ -201,11 +200,6 @@ static inline void IgnoreError(otError aError)
 
 #define OTBR_NOOP
 #define OTBR_UNUSED_VARIABLE(variable) ((void)(variable))
-
-template <typename T, typename... Args> std::unique_ptr<T> MakeUnique(Args &&...args)
-{
-    return std::unique_ptr<T>(new T(std::forward<Args>(args)...));
-}
 
 /**
  * This method converts 8 uint8_t bytes into uint64_t using big-endian.

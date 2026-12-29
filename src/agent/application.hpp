@@ -37,6 +37,7 @@
 #include "openthread-br/config.h"
 
 #include <atomic>
+#include <memory>
 #include <signal.h>
 #include <stdint.h>
 #include <vector>

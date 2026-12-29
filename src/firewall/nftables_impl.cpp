@@ -33,6 +33,7 @@
 #if OTBR_ENABLE_NFTABLES
 
 #include <errno.h>
+#include <memory>
 #include <net/if.h>
 #include <netinet/icmp6.h>
 #include <netinet/in.h>
@@ -62,7 +63,7 @@ namespace otbr {
 namespace Firewall {
 
 Nftables::Nftables(void)
-    : mOwnedSocket(MakeUnique<MnlNetlinkSocket>())
+    : mOwnedSocket(std::make_unique<MnlNetlinkSocket>())
     , mSocket(*mOwnedSocket)
     , mBatch(nullptr)
     , mBatchBuffer(nullptr)

@@ -35,6 +35,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <memory>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -314,31 +315,31 @@ void Application::CreateRcpMode(void)
 {
     otbr::Host::RcpHost &rcpHost = static_cast<otbr::Host::RcpHost &>(mHost);
 #if OTBR_ENABLE_NFTABLES
-    mNftables = MakeUnique<Firewall::Nftables>();
-    mFirewall = MakeUnique<Firewall::FirewallManager>(*mNftables, mInterfaceName);
+    mNftables = std::make_unique<Firewall::Nftables>();
+    mFirewall = std::make_unique<Firewall::FirewallManager>(*mNftables, mInterfaceName);
     // A table deleted behind the agent's back (`nft flush ruleset`, OpenWrt's
     // `fw4 flush`) is put back at once; one that cannot be is fatal, as at
     // startup.
-    mNftablesMonitor = MakeUnique<Firewall::NftablesMonitor>(mFirewall->GetTableName(), [this](void) {
+    mNftablesMonitor = std::make_unique<Firewall::NftablesMonitor>(mFirewall->GetTableName(), [this](void) {
         otbrError error = mFirewall->Reinstall();
 
         SuccessOrDie(error, "Failed to reinstall the firewall!");
     });
 #endif
 #if OTBR_ENABLE_BACKBONE_ROUTER
-    mBackboneAgent = MakeUnique<BackboneRouter::BackboneAgent>(rcpHost);
+    mBackboneAgent = std::make_unique<BackboneRouter::BackboneAgent>(rcpHost);
 #endif
 #if OTBR_ENABLE_SRP_ADVERTISING_PROXY
-    mAdvertisingProxy = MakeUnique<AdvertisingProxy>(rcpHost, *mPublisher);
+    mAdvertisingProxy = std::make_unique<AdvertisingProxy>(rcpHost, *mPublisher);
 #endif
 #if OTBR_ENABLE_DNSSD_DISCOVERY_PROXY
-    mDiscoveryProxy = MakeUnique<Dnssd::DiscoveryProxy>(rcpHost, *mPublisher);
+    mDiscoveryProxy = std::make_unique<Dnssd::DiscoveryProxy>(rcpHost, *mPublisher);
 #endif
 #if OTBR_ENABLE_TREL_DNSSD
-    mTrelDnssd = MakeUnique<TrelDnssd::TrelDnssd>(rcpHost, *mPublisher);
+    mTrelDnssd = std::make_unique<TrelDnssd::TrelDnssd>(rcpHost, *mPublisher);
 #endif
 #if OTBR_ENABLE_OPENWRT
-    mUbusAgent = MakeUnique<ubus::UBusAgent>(rcpHost);
+    mUbusAgent = std::make_unique<ubus::UBusAgent>(rcpHost);
 #endif
 #if OTBR_ENABLE_REST_SERVER
     mRestWebServer = std::make_shared<rest::RestWebServer>(rcpHost);
@@ -435,8 +436,8 @@ void Application::InitRcpMode(const std::string &aRestListenAddress, int aRestLi
     // pf rules are scoped to the Thread interface by name, and on macOS the
     // kernel picks that name (utunN) when mHost.Init() creates the interface,
     // so the backend is created here rather than in CreateRcpMode().
-    mPfctl    = MakeUnique<Firewall::PfctlProcess>();
-    mFirewall = MakeUnique<Firewall::PfFirewall>(*mPfctl, otSysGetThreadNetifName());
+    mPfctl    = std::make_unique<Firewall::PfctlProcess>();
+    mFirewall = std::make_unique<Firewall::PfFirewall>(*mPfctl, otSysGetThreadNetifName());
 #endif
     firewallError = mFirewall->Init();
     SuccessOrDie(firewallError, "Failed to initialize the firewall manager!");
@@ -681,10 +682,10 @@ void Application::CreateNcpMode(void)
 {
     otbr::Host::NcpHost &ncpHost = static_cast<otbr::Host::NcpHost &>(mHost);
 
-    mNetif   = MakeUnique<Netif>(mInterfaceName, ncpHost);
-    mInfraIf = MakeUnique<InfraIf>(ncpHost);
+    mNetif   = std::make_unique<Netif>(mInterfaceName, ncpHost);
+    mInfraIf = std::make_unique<InfraIf>(ncpHost);
 #if OTBR_ENABLE_BACKBONE_ROUTER
-    mMulticastRoutingManager = MakeUnique<MulticastRoutingManager>(*mNetif, *mInfraIf, ncpHost);
+    mMulticastRoutingManager = std::make_unique<MulticastRoutingManager>(*mNetif, *mInfraIf, ncpHost);
 #endif
 }
 

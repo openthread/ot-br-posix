@@ -37,6 +37,7 @@
 #include "openthread-br/config.h"
 
 #include <functional>
+#include <memory>
 #include <set>
 #include <string>
 #include <sys/select.h>
