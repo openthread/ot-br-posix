@@ -67,7 +67,6 @@ ND -down-> Handler : uses
 #include "rest/network_diag_handler.hpp"
 
 #include "openthread/mesh_diag.h"
-#include "openthread/platform/toolchain.h"
 #include "rest/json.hpp"
 #include "rest/rest_server_common.hpp"
 #include "rest/types.hpp"
@@ -641,7 +640,7 @@ otbrError NetworkDiagHandler::Process()
         otbrLogWarning("%s:%d - %s - changed to DiagQuery state %d.", __FILE__, __LINE__, __func__,
                        mDiagQueryRequestState);
 
-        OT_FALL_THROUGH;
+        [[fallthrough]];
 
     case RequestState::kDone:
         // check if we already have responses to all retries
@@ -1060,7 +1059,7 @@ bool NetworkDiagHandler::RequestChildTable(uint16_t                 aRloc16,
         }
         aChildTable->mState = RequestState::kWaiting;
         aChildTable->mRetries++;
-        OT_FALL_THROUGH;
+        [[fallthrough]];
 
     case RequestState::kWaiting:
         aError = otMeshDiagQueryChildTable(mInstance, aRloc16, NetworkDiagHandler::MeshChildTableResponseHandler, this);
@@ -1152,7 +1151,7 @@ bool NetworkDiagHandler::RequestChildIp6Addrs(uint16_t                 aParentRl
         }
         aChild->mState = RequestState::kWaiting;
         aChild->mRetries++;
-        OT_FALL_THROUGH;
+        [[fallthrough]];
     case RequestState::kWaiting:
         aError = otMeshDiagQueryChildrenIp6Addrs(mInstance, aParentRloc16,
                                                  NetworkDiagHandler::MeshChildIp6AddrResponseHandler, this);
@@ -1257,7 +1256,7 @@ bool NetworkDiagHandler::RequestRouterNeighbors(uint16_t                 aRloc16
         }
         aRouterNeighbor->mState = RequestState::kWaiting;
         aRouterNeighbor->mRetries++;
-        OT_FALL_THROUGH;
+        [[fallthrough]];
     case RequestState::kWaiting:
         aError = otMeshDiagQueryRouterNeighborTable(mInstance, aRloc16,
                                                     NetworkDiagHandler::MeshRouterNeighborsResponseHandler, this);
