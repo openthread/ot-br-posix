@@ -40,6 +40,8 @@
 #define OTBR_LOG_TAG "DBUS"
 #endif
 
+#include <optional>
+
 #include "common/code_utils.hpp"
 #include "common/logging.hpp"
 
@@ -138,7 +140,7 @@ public:
      * @param[in] aResult The return value of the method call, if any.
      */
     template <typename ResultType = int>
-    void ReplyOtResult(otError aError, Optional<ResultType> aResult = Optional<ResultType>())
+    void ReplyOtResult(otError aError, const std::optional<ResultType> &aResult = std::nullopt)
     {
         UniqueDBusMessage reply{nullptr};
 
@@ -155,7 +157,7 @@ public:
         }
         VerifyOrDie(reply != nullptr, "Failed to allocate message");
 
-        if (aResult.HasValue())
+        if (aResult.has_value())
         {
             DBusMessageIter replyIter;
             otbrError       error;
