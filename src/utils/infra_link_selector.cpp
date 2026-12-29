@@ -59,8 +59,6 @@
 namespace otbr {
 namespace Utils {
 
-constexpr Milliseconds InfraLinkSelector::kInfraLinkSelectionDelay;
-
 bool InfraLinkSelector::LinkInfo::Update(LinkState aState)
 {
     bool changed = mState != aState;

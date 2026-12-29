@@ -87,7 +87,7 @@ public:
                   std::string                    &aError) override;
 
 private:
-    static const char kPfctlPath[];
+    static constexpr char kPfctlPath[] = "/sbin/pfctl";
 };
 
 } // namespace Firewall

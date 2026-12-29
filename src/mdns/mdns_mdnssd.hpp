@@ -103,9 +103,8 @@ protected:
     otbrError DnsErrorToOtbrError(int32_t aErrorCode) override;
 
 private:
-    static constexpr uint32_t kDefaultTtl = 10;
-
-    static const Milliseconds kRetryDelay; // 5 seconds
+    static constexpr uint32_t     kDefaultTtl = 10;
+    static constexpr Milliseconds kRetryDelay{5000}; // 5 seconds
 
     enum StopMode : uint8_t
     {

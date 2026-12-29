@@ -158,17 +158,12 @@ public:
     bool IsIngressFilterEnabled(void) const { return mIngressFilterEnabled; }
     bool IsNat44Enabled(void) const { return mNat44Enabled; }
 
-    // Plain const rather than constexpr: under C++17 a static constexpr
-    // member is implicitly inline, and its weak per-TU definitions collide
-    // with the C++11 out-of-line ones when parts of a build (a C++17 gtest,
-    // say) compile this header under a newer standard. A single definition
-    // in the .cpp means the same thing in every standard.
-    static const char *const kIngressChain;
-    static const char *const kPreroutingChain;
-    static const char *const kNatPreroutingChain;
-    static const char *const kNatPostroutingChain;
-    static const char *const kIngressDenySrcSet;
-    static const char *const kIngressAllowDstSet;
+    static constexpr const char *kIngressChain        = "forward_ingress";
+    static constexpr const char *kPreroutingChain     = "dua_prerouting";
+    static constexpr const char *kNatPreroutingChain  = "nat_prerouting";
+    static constexpr const char *kNatPostroutingChain = "nat_postrouting";
+    static constexpr const char *kIngressDenySrcSet   = "ingress_deny_src";
+    static constexpr const char *kIngressAllowDstSet  = "ingress_allow_dst";
 
     /// Mark used to tag NAT44'd traffic from the Thread interface.
     static constexpr uint32_t kNat44Mark = 0x1001;

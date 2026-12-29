@@ -68,13 +68,8 @@
 
 namespace otbr {
 
-#ifndef OTBR_MAINLOOP_POLL_TIMEOUT_SEC
-#define OTBR_MAINLOOP_POLL_TIMEOUT_SEC 10
-#endif
-
-std::atomic_bool     Application::sShouldTerminate(false);
-std::atomic_bool     Application::sIsPseudoReset(false);
-const struct timeval Application::kPollTimeout = {OTBR_MAINLOOP_POLL_TIMEOUT_SEC, 0};
+std::atomic_bool Application::sShouldTerminate(false);
+std::atomic_bool Application::sIsPseudoReset(false);
 
 Application::Application(Host::ThreadHost  &aHost,
                          const std::string &aInterfaceName,
