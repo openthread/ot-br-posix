@@ -68,8 +68,6 @@ namespace Mdns {
 
 static const char kDomain[] = "local.";
 
-const Milliseconds PublisherMDnsSd::kRetryDelay(5000); // 5 seconds
-
 static otbrError DNSErrorToOtbrError(DNSServiceErrorType aError)
 {
     otbrError error;

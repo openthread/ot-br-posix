@@ -46,8 +46,6 @@ extern char **environ;
 namespace otbr {
 namespace Firewall {
 
-const char PfctlProcess::kPfctlPath[] = "/sbin/pfctl";
-
 namespace {
 
 void ClosePipeEnd(int &aFd)

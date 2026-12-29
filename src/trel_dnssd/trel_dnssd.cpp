@@ -538,8 +538,6 @@ void TrelDnssd::RegisterInfo::Clear(void)
     mTxtData.clear();
 }
 
-const char TrelDnssd::Peer::kTxtRecordExtAddressKey[] = "xa";
-
 void TrelDnssd::Peer::ReadExtAddrFromTxtData(void)
 {
     std::vector<Mdns::Publisher::TxtEntry> txtEntries;

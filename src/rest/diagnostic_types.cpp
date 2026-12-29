@@ -33,10 +33,6 @@
 namespace otbr {
 namespace rest {
 
-constexpr uint32_t DiagnosticTypes::kMaxTotalCount;
-constexpr uint32_t DiagnosticTypes::kMaxQueryCount;
-constexpr uint32_t DiagnosticTypes::kMaxResettableCount;
-
 const char *DiagnosticTypes::GetJsonKey(uint8_t aTypeId)
 {
     const char *key = nullptr;
@@ -92,10 +88,6 @@ otError DiagnosticTypes::FindId(const char *aJsonKey, uint8_t &aTypeId)
 exit:
     return error;
 }
-
-constexpr uint32_t DiagnosticTypes::kTypeListSize;
-
-constexpr DiagnosticTypes::TypeInfo DiagnosticTypes::kTypeInfos[kTypeListSize];
 
 #define MAP_ENTRY(i) {kTypeInfos[i].mJsonKey, i}
 const std::unordered_map<std::string, uint8_t> DiagnosticTypes::kKeyMap = {

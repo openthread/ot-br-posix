@@ -156,10 +156,10 @@ public:
      */
     std::string GenerateRuleset(void) const;
 
-    static const char *const kAnchorName;
-    static const char *const kIngressDenySrcTable;
-    static const char *const kIngressAllowDstTable;
-    static const char *const kThreadTag;
+    static constexpr const char *kAnchorName           = "otbr";
+    static constexpr const char *kIngressDenySrcTable  = "ingress_deny_src";
+    static constexpr const char *kIngressAllowDstTable = "ingress_allow_dst";
+    static constexpr const char *kThreadTag            = "otbr_thread";
 
 private:
     otbrError RunPfctl(const std::vector<std::string> &aArgs,

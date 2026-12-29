@@ -36,6 +36,7 @@
 
 #include "openthread-br/config.h"
 
+#include <chrono>
 #include <functional>
 #include <set>
 #include <string>
@@ -75,15 +76,13 @@ public:
 
 private:
     using Clock                                              = std::chrono::steady_clock;
-    constexpr static std::chrono::seconds kDBusWaitAllowance = std::chrono::seconds(30);
+    static constexpr std::chrono::seconds kDBusWaitAllowance = std::chrono::seconds(30);
 
     using UniqueDBusConnection = std::unique_ptr<DBusConnection, std::function<void(DBusConnection *)>>;
 
     static dbus_bool_t   AddDBusWatch(struct DBusWatch *aWatch, void *aContext);
     static void          RemoveDBusWatch(struct DBusWatch *aWatch, void *aContext);
     UniqueDBusConnection PrepareDBusConnection(void);
-
-    static const struct timeval kPollTimeout;
 
     std::string                 mInterfaceName;
     std::unique_ptr<DBusObject> mThreadObject;

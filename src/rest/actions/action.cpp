@@ -39,8 +39,6 @@ namespace otbr {
 namespace rest {
 namespace actions {
 
-constexpr Seconds BasicActions::kDefaultTimeout;
-
 // BasicAction class implementation item
 BasicActions::BasicActions(const cJSON &aJson, Services &aServices)
     : BasicCollectionItem()

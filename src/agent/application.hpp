@@ -36,9 +36,14 @@
 
 #include "openthread-br/config.h"
 
+#ifndef OTBR_MAINLOOP_POLL_TIMEOUT_SEC
+#define OTBR_MAINLOOP_POLL_TIMEOUT_SEC 10
+#endif
+
 #include <atomic>
 #include <signal.h>
 #include <stdint.h>
+#include <sys/time.h>
 #include <vector>
 
 #if OTBR_ENABLE_BORDER_AGENT
@@ -259,7 +264,7 @@ public:
 
 private:
     // Default poll timeout.
-    static const struct timeval kPollTimeout;
+    static constexpr struct timeval kPollTimeout = {OTBR_MAINLOOP_POLL_TIMEOUT_SEC, 0};
 
     static void HandleSignal(int aSignal);
 

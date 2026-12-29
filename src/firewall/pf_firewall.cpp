@@ -41,11 +41,6 @@
 namespace otbr {
 namespace Firewall {
 
-const char *const PfFirewall::kAnchorName           = "otbr";
-const char *const PfFirewall::kIngressDenySrcTable  = "ingress_deny_src";
-const char *const PfFirewall::kIngressAllowDstTable = "ingress_allow_dst";
-const char *const PfFirewall::kThreadTag            = "otbr_thread";
-
 PfFirewall::PfFirewall(IPfctl &aPfctl, std::string aThreadInterfaceName)
     : mPfctl(aPfctl)
     , mThreadIfName(std::move(aThreadInterfaceName))

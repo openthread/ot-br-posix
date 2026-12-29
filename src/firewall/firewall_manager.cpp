@@ -88,14 +88,6 @@ std::vector<Ip6Prefix> WithoutCoveredPrefixes(const std::vector<Ip6Prefix> &aPre
 
 } // namespace
 
-const char *const  FirewallManager::kIngressChain        = "forward_ingress";
-const char *const  FirewallManager::kPreroutingChain     = "dua_prerouting";
-const char *const  FirewallManager::kNatPreroutingChain  = "nat_prerouting";
-const char *const  FirewallManager::kNatPostroutingChain = "nat_postrouting";
-const char *const  FirewallManager::kIngressDenySrcSet   = "ingress_deny_src";
-const char *const  FirewallManager::kIngressAllowDstSet  = "ingress_allow_dst";
-constexpr uint32_t FirewallManager::kNat44Mark;
-
 FirewallManager::FirewallManager(INftables &aNftables, const std::string &aThreadInterfaceName)
     : mNftables(aNftables)
     , mThreadIfName(aThreadInterfaceName)

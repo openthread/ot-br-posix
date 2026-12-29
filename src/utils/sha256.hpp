@@ -59,7 +59,7 @@ public:
     class Hash : public otCryptoSha256Hash
     {
     public:
-        static const uint8_t kSize = OT_CRYPTO_SHA256_HASH_SIZE; ///< SHA-256 hash size (bytes)
+        static constexpr uint8_t kSize = OT_CRYPTO_SHA256_HASH_SIZE; ///< SHA-256 hash size (bytes)
 
         /**
          * This method returns a pointer to a byte array containing the hash value.
@@ -100,8 +100,8 @@ public:
     void Finish(Hash &aHash);
 
 private:
-    otCryptoContext       mContext;
-    const static uint16_t kSha256ContextSize = sizeof(mbedtls_sha256_context);
+    otCryptoContext           mContext;
+    static constexpr uint16_t kSha256ContextSize = sizeof(mbedtls_sha256_context);
     OT_DEFINE_ALIGNED_VAR(mContextStorage, kSha256ContextSize, uint64_t);
 };
 } // namespace otbr

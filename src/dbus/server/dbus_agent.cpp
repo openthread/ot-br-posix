@@ -43,9 +43,6 @@
 namespace otbr {
 namespace DBus {
 
-const struct timeval           DBusAgent::kPollTimeout = {0, 0};
-constexpr std::chrono::seconds DBusAgent::kDBusWaitAllowance;
-
 DBusAgent::DBusAgent(const DependentComponents &aDeps)
     : mInterfaceName(aDeps.mHost.GetInterfaceName())
     , mDeps(aDeps)

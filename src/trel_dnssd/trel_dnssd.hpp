@@ -130,7 +130,7 @@ private:
 
     struct Peer
     {
-        static const char kTxtRecordExtAddressKey[];
+        static constexpr char kTxtRecordExtAddressKey[] = "xa";
 
         explicit Peer(std::vector<uint8_t> aTxtData, const otSockAddr &aSockAddr)
             : mDiscoverTime(Clock::now())
