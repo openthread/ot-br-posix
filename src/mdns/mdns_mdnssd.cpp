@@ -373,7 +373,7 @@ void PublisherMDnsSd::TriggerReconnect(const char *aReason)
         if (mState == State::kReady)
         {
             Stop(kStopOnServiceNotRunningError);
-            Start();
+            IgnoreError(Start());
         }
     });
 
@@ -592,7 +592,7 @@ otbrError PublisherMDnsSd::DnssdServiceRegistration::Register(void)
 
     if (keyReg != nullptr)
     {
-        keyReg->Register();
+        IgnoreError(keyReg->Register());
     }
 
 exit:
@@ -625,7 +625,7 @@ void PublisherMDnsSd::DnssdServiceRegistration::Unregister(void)
 
     if (keyReg != nullptr)
     {
-        keyReg->Register();
+        IgnoreError(keyReg->Register());
     }
 
 exit:
@@ -666,7 +666,7 @@ void PublisherMDnsSd::DnssdServiceRegistration::HandleRegisterResult(DNSServiceF
                     DNSErrorToString(aError));
         GetPublisher().ScheduleRetry<DnssdServiceRegistration>(this, [](DnssdServiceRegistration *aServiceReg) {
             aServiceReg->Unregister();
-            aServiceReg->Register();
+            IgnoreError(aServiceReg->Register());
         });
     }
     else
@@ -765,7 +765,7 @@ void PublisherMDnsSd::DnssdHostRegistration::HandleRegisterResult(DNSRecordRef a
         otbrLogInfo("Will re-register host %s on the retryable error: %s", mName.c_str(), DNSErrorToString(aError));
         GetPublisher().ScheduleRetry<DnssdHostRegistration>(this, [](DnssdHostRegistration *aHostReg) {
             aHostReg->Unregister();
-            aHostReg->Register();
+            IgnoreError(aHostReg->Register());
         });
     }
     else if (aError != kDNSServiceErr_NoError)
@@ -915,7 +915,7 @@ void PublisherMDnsSd::DnssdKeyRegistration::HandleRegisterResult(DNSServiceError
         otbrLogInfo("Will re-register key %s on the retryable error: %s", mName.c_str(), DNSErrorToString(aError));
         GetPublisher().ScheduleRetry<DnssdKeyRegistration>(this, [](DnssdKeyRegistration *aKeyReg) {
             aKeyReg->Unregister();
-            aKeyReg->Register();
+            IgnoreError(aKeyReg->Register());
         });
     }
     else

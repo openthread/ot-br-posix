@@ -146,7 +146,7 @@ void PublishSingleServiceWithCustomHost(void)
     hostAddr[1]  = 0x02;
     hostAddr[15] = 0x01;
 
-    Publisher::EncodeTxtData(txtList, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     sPublisher->PublishKey(hostName, keyData, ErrorChecker("publish key for host"));
     sPublisher->PublishHost(hostName, {Ip6Address(hostAddr)}, ErrorChecker("publish the host"));
@@ -204,7 +204,7 @@ void PublishMultipleServicesWithCustomHost(void)
     hostAddr[1]  = 0x02;
     hostAddr[15] = 0x01;
 
-    Publisher::EncodeTxtData(txtList, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     // For host1 and its services we register keys first, then host/services
 
@@ -245,7 +245,7 @@ void PublishSingleService(void)
 
     otbrLogInfo("PublishSingleService");
 
-    Publisher::EncodeTxtData(txtList, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     sPublisher->PublishService("", "SingleService", "_meshcop._udp", Publisher::SubTypeList{}, 12345, txtData,
                                ErrorChecker("publish service"));
@@ -265,7 +265,7 @@ void PublishSingleServiceWithEmptyName(void)
 
     otbrLogInfo("PublishSingleServiceWithEmptyName");
 
-    Publisher::EncodeTxtData(txtList, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     sPublisher->PublishService("", "", "_meshcop._udp", Publisher::SubTypeList{}, 12345, txtData,
                                ErrorChecker("publish (empty)._meshcop._udp"));
@@ -291,12 +291,12 @@ void PublishMultipleServices(void)
 
     otbrLogInfo("PublishMultipleServices");
 
-    Publisher::EncodeTxtData(txtList1, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList1, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     sPublisher->PublishService("", "MultipleService1", "_meshcop._udp", Publisher::SubTypeList{}, 12345, txtData,
                                ErrorChecker("publish MultipleService1._meshcop._udp"));
 
-    Publisher::EncodeTxtData(txtList2, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList2, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     sPublisher->PublishService("", "MultipleService2", "_meshcop._udp", Publisher::SubTypeList{}, 12345, txtData,
                                ErrorChecker("publish MultipleService2._meshcop._udp"));
@@ -323,12 +323,12 @@ void PublishUpdateServices(void)
 
     otbrLogInfo("PublishUpdateServices");
 
-    Publisher::EncodeTxtData(txtList1, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList1, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     sPublisher->PublishService("", "UpdateService", "_meshcop._udp", Publisher::SubTypeList{}, 12345, txtData,
                                [](otbrError aError) { otbrLogResult(aError, "UpdateService._meshcop._udp"); });
 
-    Publisher::EncodeTxtData(txtList2, txtData);
+    VerifyOrDie(Publisher::EncodeTxtData(txtList2, txtData) == OTBR_ERROR_NONE, "encode txt data");
 
     sPublisher->PublishService("", "UpdateService", "_meshcop._udp", Publisher::SubTypeList{}, 12345, txtData,
                                ErrorChecker("publish UpdateService._meshcop._udp"));

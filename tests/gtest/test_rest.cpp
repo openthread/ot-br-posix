@@ -47,6 +47,7 @@
 #include <openthread/netdiag.h>
 #include <openthread/thread.h>
 
+#include "common/code_utils.hpp"
 #include "common/mainloop.hpp"
 #include "common/mainloop_manager.hpp"
 #include "host/rcp_host.hpp"
@@ -256,7 +257,7 @@ protected:
 
     const NetworkDiagHandler &GetDiagHandler() const { return mServices->GetNetworkDiagHandler(); }
 
-    void ProcessDiagHandler() { GetDiagHandler().Process(); }
+    void ProcessDiagHandler() { IgnoreError(GetDiagHandler().Process()); }
 
     void RegisterSelfDevice()
     {

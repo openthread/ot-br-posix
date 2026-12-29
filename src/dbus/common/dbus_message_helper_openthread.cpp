@@ -595,7 +595,7 @@ otbrError DBusMessageExtract(DBusMessageIter *aIter, SrpServerInfo &aSrpServerIn
     DBusMessageIter sub;
     otbrError       error = OTBR_ERROR_NONE;
 
-    DbusMessageIterRecurse(aIter, &sub, DBUS_TYPE_STRUCT);
+    SuccessOrExit(error = DbusMessageIterRecurse(aIter, &sub, DBUS_TYPE_STRUCT));
     SuccessOrExit(error = DBusMessageExtract(&sub, aSrpServerInfo.mState));
     SuccessOrExit(error = DBusMessageExtract(&sub, aSrpServerInfo.mPort));
     SuccessOrExit(error = DBusMessageExtract(&sub, aSrpServerInfo.mAddressMode));

@@ -101,7 +101,7 @@ std::map<std::string, std::vector<uint8_t>> AsTxtMap(const Publisher::TxtData &a
     Publisher::TxtList                          txtList;
     std::map<std::string, std::vector<uint8_t>> map;
 
-    Publisher::DecodeTxtData(txtList, aTxtData.data(), aTxtData.size());
+    EXPECT_EQ(Publisher::DecodeTxtData(txtList, aTxtData.data(), aTxtData.size()), OTBR_ERROR_NONE);
     for (const auto &entry : txtList)
     {
         map[entry.mKey] = entry.mValue;
@@ -140,7 +140,7 @@ std::unique_ptr<Publisher> CreatePublisher(void)
         }
     })};
 
-    publisher->Start();
+    EXPECT_EQ(publisher->Start(), OTBR_ERROR_NONE);
     RunMainloopUntilTimeout(kTimeoutSeconds);
     EXPECT_TRUE(ready);
 

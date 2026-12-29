@@ -126,7 +126,7 @@ void NetworkDiagnostic::Update(void)
         if (mIsMulticast && IsBeyondTimeout())
         {
             // Finalize multicast collection before ActionsList::UpdateAllActions() checks IsBeyondTimeout().
-            OTBR_UNUSED_VARIABLE(mServices.GetNetworkDiagHandler().Process());
+            IgnoreError(mServices.GetNetworkDiagHandler().Process());
         }
 
         switch (mServices.GetNetworkDiagHandler().GetDiagnosticsStatus(

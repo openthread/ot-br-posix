@@ -96,7 +96,7 @@ void Services::Process(const MainloopContext &aMainloop)
 {
     OT_UNUSED_VARIABLE(aMainloop);
     mServices->mCommissionerManager.Process();
-    mServices->mNetworkDiagHandler.Process();
+    IgnoreError(mServices->mNetworkDiagHandler.Process());
     mServices->mActionsList.UpdateAllActions();
 }
 

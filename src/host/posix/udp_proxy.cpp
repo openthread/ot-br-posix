@@ -74,7 +74,7 @@ void UdpProxy::Start(uint16_t aPort)
 {
     VerifyOrExit(!IsStarted());
 
-    BindToEphemeralPort();
+    SuccessOrExit(BindToEphemeralPort());
     mThreadPort = aPort;
 
 exit:
@@ -112,7 +112,7 @@ void UdpProxy::Process(const MainloopContext &aContext)
     SuccessOrExit(ReceivePacket(payload, length, remoteAddr, remotePort));
 
     // UDP Forward to NCPq
-    mDeps.UdpForward(payload, length, remoteAddr, remotePort, *this);
+    IgnoreError(mDeps.UdpForward(payload, length, remoteAddr, remotePort, *this));
 
 exit:
     return;

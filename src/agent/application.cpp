@@ -374,7 +374,14 @@ void Application::InitRcpMode(const std::string &aRestListenAddress, int aRestLi
 #endif
 
 #if OTBR_ENABLE_MDNS
-    mPublisher->Start();
+    {
+        otbrError error = mPublisher->Start();
+
+        if (error != OTBR_ERROR_NONE)
+        {
+            otbrLogWarning("Failed to start mDNS publisher: %s", otbrErrorString(error));
+        }
+    }
 #endif
 #if OTBR_ENABLE_BORDER_AGENT
     rcpHost.AddThreadRoleChangedCallback([this, &rcpHost](otDeviceRole aRole) {
@@ -644,7 +651,7 @@ void Application::DeinitRcpMode(void)
     // mNftables->Init() on the still-open socket.
     if (mNftables != nullptr)
     {
-        mNftables->Deinit();
+        IgnoreError(mNftables->Deinit());
     }
 #endif
 #if OTBR_ENABLE_PF
@@ -694,7 +701,7 @@ void Application::InitNcpMode(void)
     mInfraIf->Init();
     if (!mBackboneInterfaceName.empty())
     {
-        mInfraIf->SetInfraIf(mBackboneInterfaceName);
+        IgnoreError(mInfraIf->SetInfraIf(mBackboneInterfaceName));
     }
     ncpHost.InitInfraIfCallbacks(*mInfraIf);
 
@@ -709,7 +716,14 @@ void Application::InitNcpMode(void)
 #endif
 #if OTBR_ENABLE_MDNS
     ncpHost.SetMdnsPublisher(mPublisher.get());
-    mPublisher->Start();
+    {
+        otbrError error = mPublisher->Start();
+
+        if (error != OTBR_ERROR_NONE)
+        {
+            otbrLogWarning("Failed to start mDNS publisher: %s", otbrErrorString(error));
+        }
+    }
 #endif
 
 #if OTBR_ENABLE_BORDER_AGENT

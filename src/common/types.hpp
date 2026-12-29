@@ -67,7 +67,7 @@ struct otIp6Prefix;
 /**
  * This enumeration represents error codes used throughout OpenThread Border Router.
  */
-enum otbrError
+enum [[nodiscard]] otbrError
 {
     OTBR_ERROR_NONE = 0, ///< No error.
 
@@ -160,9 +160,14 @@ public:
     /**
      * Constructor with a string.
      *
+     * @p aString must be a valid IPv6 address string; otherwise the process aborts.
+     * Use `FromString()` to parse untrusted input and handle errors.
+     *
      * @param[in] aString The string representing the IPv6 address.
+     *
+     * @sa FromString
      */
-    Ip6Address(const char *aString) { FromString(aString, *this); }
+    Ip6Address(const char *aString);
 
     /**
      * This method overloads `<` operator and compares if the Ip6 address is smaller than the other address.
@@ -264,7 +269,7 @@ public:
      */
     static const Ip6Address &GetLinkLocalAllNodesMulticastAddress(void)
     {
-        static Ip6Address sLinkLocalAllNodesMulticastAddress = FromString(kLinkLocalAllNodesMulticastAddress);
+        static Ip6Address sLinkLocalAllNodesMulticastAddress(kLinkLocalAllNodesMulticastAddress);
 
         return sLinkLocalAllNodesMulticastAddress;
     }
@@ -276,7 +281,7 @@ public:
      */
     static const Ip6Address &GetSolicitedMulticastAddressPrefix(void)
     {
-        static Ip6Address sSolicitedMulticastAddressPrefix = FromString(kSolicitedMulticastAddressPrefix);
+        static Ip6Address sSolicitedMulticastAddressPrefix(kSolicitedMulticastAddressPrefix);
 
         return sSolicitedMulticastAddressPrefix;
     }
@@ -358,9 +363,6 @@ public:
         uint32_t m32[4];
         uint64_t m64[2];
     };
-
-private:
-    static Ip6Address FromString(const char *aStr);
 };
 
 /**

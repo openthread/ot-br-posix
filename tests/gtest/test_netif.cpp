@@ -1157,7 +1157,7 @@ TEST(Netif, WpanIfHasCorrectMulticastAddresses_AfterUpdatingMulticastAddresses)
         kMulAddr1,
     };
     std::vector<otbr::Ip6Address> testVec1(testArray1, testArray1 + sizeof(testArray1) / sizeof(otbr::Ip6Address));
-    netif.UpdateIp6MulticastAddresses(testVec1);
+    EXPECT_EQ(netif.UpdateIp6MulticastAddresses(testVec1), OTBR_ERROR_NONE);
     std::this_thread::sleep_for(std::chrono::milliseconds(kWaitTimeMilliSec));
     std::vector<std::string> wpanMulAddrs = GetAllIp6MulAddrs(wpan);
     EXPECT_EQ(wpanMulAddrs.size(), 5);
@@ -1169,7 +1169,7 @@ TEST(Netif, WpanIfHasCorrectMulticastAddresses_AfterUpdatingMulticastAddresses)
 
     otbr::Ip6Address              testArray2[] = {kMulAddr1, kMulAddr2};
     std::vector<otbr::Ip6Address> testVec2(testArray2, testArray2 + sizeof(testArray2) / sizeof(otbr::Ip6Address));
-    netif.UpdateIp6MulticastAddresses(testVec2);
+    EXPECT_EQ(netif.UpdateIp6MulticastAddresses(testVec2), OTBR_ERROR_NONE);
     std::this_thread::sleep_for(std::chrono::milliseconds(kWaitTimeMilliSec));
     wpanMulAddrs = GetAllIp6MulAddrs(wpan);
     EXPECT_EQ(wpanMulAddrs.size(), 6);
@@ -1182,7 +1182,7 @@ TEST(Netif, WpanIfHasCorrectMulticastAddresses_AfterUpdatingMulticastAddresses)
 
     otbr::Ip6Address              testArray3[] = {kDefaultMulAddr1};
     std::vector<otbr::Ip6Address> testVec3(testArray3, testArray3 + sizeof(testArray3) / sizeof(otbr::Ip6Address));
-    netif.UpdateIp6MulticastAddresses(testVec3);
+    EXPECT_EQ(netif.UpdateIp6MulticastAddresses(testVec3), OTBR_ERROR_NONE);
     std::this_thread::sleep_for(std::chrono::milliseconds(kWaitTimeMilliSec));
     wpanMulAddrs = GetAllIp6MulAddrs(wpan);
     EXPECT_EQ(wpanMulAddrs.size(), 4);
@@ -1192,7 +1192,7 @@ TEST(Netif, WpanIfHasCorrectMulticastAddresses_AfterUpdatingMulticastAddresses)
     EXPECT_THAT(wpanMulAddrs, ::testing::Contains(kDefaultMulAddr4Str));
 
     std::vector<otbr::Ip6Address> empty;
-    netif.UpdateIp6MulticastAddresses(empty);
+    EXPECT_EQ(netif.UpdateIp6MulticastAddresses(empty), OTBR_ERROR_NONE);
     std::this_thread::sleep_for(std::chrono::milliseconds(kWaitTimeMilliSec));
     wpanMulAddrs = GetAllIp6MulAddrs(wpan);
     EXPECT_EQ(wpanMulAddrs.size(), 4);
