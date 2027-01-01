@@ -242,21 +242,17 @@ exit:
 
 void NcpSpinel::ThreadErasePersistentInfo(AsyncTaskPtr aAsyncTask)
 {
-    otError      error = OT_ERROR_NONE;
-    spinel_tid_t tid   = GetNextTid();
+    otError      error        = OT_ERROR_NONE;
+    EncodingFunc encodingFunc = [](ot::Spinel::Encoder &) { return OT_ERROR_NONE; };
 
     VerifyOrExit(mThreadErasePersistentInfoTask == nullptr, error = OT_ERROR_BUSY);
 
-    SuccessOrExit(error = mSpinelDriver->SendCommand(SPINEL_CMD_NET_CLEAR, SPINEL_PROP_LAST_STATUS, tid));
-
-    mWaitingKeyTable[tid]          = SPINEL_PROP_LAST_STATUS;
-    mCmdTable[tid]                 = SPINEL_CMD_NET_CLEAR;
+    SuccessOrExit(error = SendCommand(SPINEL_CMD_NET_CLEAR, SPINEL_PROP_LAST_STATUS, encodingFunc));
     mThreadErasePersistentInfoTask = aAsyncTask;
 
 exit:
     if (error != OT_ERROR_NONE)
     {
-        FreeTidTableItem(tid);
         mTaskRunner.Post(
             [aAsyncTask, error](void) { aAsyncTask->SetResult(error, "Failed to erase persistent info!"); });
     }
