@@ -143,6 +143,10 @@ void TrelDnssd::StopBrowse(void)
 
     UnsubscribeTrelService();
 
+    // OpenThread clears its peer table when TREL is disabled, so the peers must be reported again once browsing
+    // restarts.
+    mPeers.clear();
+
 exit:
     return;
 }
