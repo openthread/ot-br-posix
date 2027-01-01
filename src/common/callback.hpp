@@ -80,11 +80,9 @@ template <typename R, typename... Args> class OnceCallback<R(Args...)>
 public:
     // Constructs a new `OnceCallback` instance with a callable.
     //
-    // This constructor is for matching std::function<> and lambda and the
-    // `std::enable_if_t` check is only required for working around gcc 4.x
-    // compiling issue which trying to instantiate this template constructor
-    // for use cases like `::mOnceCallback(aOnceCallback)`.
-    template <typename T, typename = typename std::enable_if<!std::is_same<OnceCallback, T>::value>::type>
+    // Exclude `OnceCallback` (including cv-qualified and reference types) so
+    // this forwarding constructor does not shadow the copy/move constructors.
+    template <typename T, typename = std::enable_if_t<!std::is_same_v<OnceCallback, std::decay_t<T>>>>
     OnceCallback(T &&aFunc)
         : mFunc(std::forward<T>(aFunc))
     {

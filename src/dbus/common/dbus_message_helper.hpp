@@ -39,6 +39,7 @@
 #include <array>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include <dbus/dbus.h>
@@ -654,9 +655,8 @@ exit:
 
 template <size_t I, typename... FieldTypes> struct ElementType
 {
-    using ValueType         = typename std::tuple_element<I, std::tuple<FieldTypes...>>::type;
-    using NonconstValueType = typename std::remove_cv<ValueType>::type;
-    using RawValueType      = typename std::remove_reference<NonconstValueType>::type;
+    using ValueType    = std::tuple_element_t<I, std::tuple<FieldTypes...>>;
+    using RawValueType = std::remove_cv_t<std::remove_reference_t<ValueType>>;
 };
 
 template <size_t I, size_t N, typename... FieldTypes> class DBusMessageIterFor

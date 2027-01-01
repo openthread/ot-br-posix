@@ -26,9 +26,16 @@
  *    POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <type_traits>
+
 #include <gtest/gtest.h>
 
 #include "common/callback.hpp"
+
+static_assert(!std::is_copy_constructible_v<otbr::OnceCallback<void(void)>>);
+static_assert(!std::is_constructible_v<otbr::OnceCallback<void(void)>, otbr::OnceCallback<void(void)> &>);
+static_assert(!std::is_constructible_v<otbr::OnceCallback<void(void)>, const otbr::OnceCallback<void(void)> &&>);
+static_assert(std::is_move_constructible_v<otbr::OnceCallback<void(void)>>);
 
 TEST(IsNull, NullptrIsNull)
 {
