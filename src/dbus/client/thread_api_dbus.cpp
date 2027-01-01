@@ -188,7 +188,7 @@ void ThreadApiDBus::ScanPendingCallHandler(DBusPendingCall *aPending)
 
     if (message != nullptr)
     {
-        DBusMessageToTuple(*message, args);
+        IgnoreError(DBusMessageToTuple(*message, args));
     }
 
     mScanHandler(scanResults);
@@ -221,7 +221,7 @@ void ThreadApiDBus::EnergyScanPendingCallHandler(DBusPendingCall *aPending)
 
     if (message != nullptr)
     {
-        DBusMessageToTuple(*message, args);
+        IgnoreError(DBusMessageToTuple(*message, args));
     }
 
     mEnergyScanHandler(results);
@@ -859,7 +859,9 @@ template <typename ValType> ClientError ThreadApiDBus::GetProperty(const std::st
 
     dbus_error_init(&error);
     VerifyOrExit(message != nullptr, ret = ClientError::OT_ERROR_FAILED);
-    otbr::DBus::TupleToDBusMessage(*message, std::tie(OTBR_DBUS_THREAD_INTERFACE, aPropertyName));
+    VerifyOrExit(otbr::DBus::TupleToDBusMessage(*message, std::tie(OTBR_DBUS_THREAD_INTERFACE, aPropertyName)) ==
+                     OTBR_ERROR_NONE,
+                 ret = ClientError::ERROR_DBUS);
     reply = DBus::UniqueDBusMessage(
         dbus_connection_send_with_reply_and_block(mConnection, message.get(), DBUS_TIMEOUT_USE_DEFAULT, &error));
 

@@ -131,7 +131,7 @@ void PfFirewall::DisablePf(void)
     if (!mEnableToken.empty())
     {
         // Failure only means the reference lingers; nothing to do about it.
-        RunPfctl({"-X", mEnableToken}, "", output);
+        IgnoreError(RunPfctl({"-X", mEnableToken}, "", output));
         mEnableToken.clear();
     }
 }

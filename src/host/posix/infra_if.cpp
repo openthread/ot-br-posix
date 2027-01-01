@@ -453,8 +453,8 @@ void InfraIf::ReceiveIcmp6Message(void)
     // the hoplimit must be 255 and the source address must be a link-local address.
     VerifyOrExit(hopLimit == 255 && IN6_IS_ADDR_LINKLOCAL(&srcAddr.sin6_addr), error = OTBR_ERROR_DROPPED);
 
-    mDeps.HandleIcmp6Nd(mInfraIfIndex, Ip6Address(reinterpret_cast<otIp6Address &>(srcAddr.sin6_addr)), buffer,
-                        bufferLength);
+    error = mDeps.HandleIcmp6Nd(mInfraIfIndex, Ip6Address(reinterpret_cast<otIp6Address &>(srcAddr.sin6_addr)), buffer,
+                                bufferLength);
 
 exit:
     otbrLogResult(error, "InfraIf: %s", __FUNCTION__);
@@ -492,8 +492,12 @@ void InfraIf::ReceiveNetlinkMessage(void)
         case RTM_DELLINK:
         {
             std::vector<Ip6Address> addresses = GetAddresses();
+            otbrError               error     = mDeps.SetInfraIf(mInfraIfIndex, IsRunning(addresses), addresses);
 
-            mDeps.SetInfraIf(mInfraIfIndex, IsRunning(addresses), addresses);
+            if (error != OTBR_ERROR_NONE)
+            {
+                otbrLogWarning("InfraIf: failed to update infra interface state: %s", otbrErrorString(error));
+            }
             break;
         }
         case NLMSG_ERROR:

@@ -47,6 +47,13 @@ Ip6Address::Ip6Address(const otIp6Address &aAddress)
     memcpy(m8, aAddress.mFields.m8, sizeof(m8));
 }
 
+Ip6Address::Ip6Address(const char *aString)
+{
+    otbrError error = FromString(aString, *this);
+
+    SuccessOrDie(error, "inet_pton failed");
+}
+
 std::string Ip6Address::ToString() const
 {
     char strbuf[INET6_ADDRSTRLEN];
@@ -171,15 +178,6 @@ otbrError Ip6Address::FromString(const char *aStr, Ip6Address &aAddr)
     ret = inet_pton(AF_INET6, aStr, &aAddr.m8);
 
     return ret == 1 ? OTBR_ERROR_NONE : OTBR_ERROR_INVALID_ARGS;
-}
-
-Ip6Address Ip6Address::FromString(const char *aStr)
-{
-    Ip6Address addr;
-
-    SuccessOrDie(FromString(aStr, addr), "inet_pton failed");
-
-    return addr;
 }
 
 bool Ip6Prefix::operator==(const Ip6Prefix &aOther) const

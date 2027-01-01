@@ -57,8 +57,7 @@ public:
 private:
     otError CountGetHandler(DBusMessageIter &aIter)
     {
-        DBusMessageEncodeToVariant(&aIter, mCount);
-        return OT_ERROR_NONE;
+        return otbr::OtbrErrorToOtError(DBusMessageEncodeToVariant(&aIter, mCount));
     }
 
     otError UnimplementedGetHandler(DBusMessageIter &aIter)
@@ -71,18 +70,19 @@ private:
     {
         std::string name = "Test";
 
-        DBusMessageEncodeToVariant(&aIter, name);
-        return OT_ERROR_NONE;
+        return otbr::OtbrErrorToOtError(DBusMessageEncodeToVariant(&aIter, name));
     }
 
     otError CountSetHandler(DBusMessageIter &aIter)
     {
-        int32_t cnt = 0;
+        otError error = OT_ERROR_NONE;
+        int32_t cnt   = 0;
 
-        DBusMessageExtractFromVariant(&aIter, cnt);
+        VerifyOrExit(DBusMessageExtractFromVariant(&aIter, cnt) == OTBR_ERROR_NONE, error = OT_ERROR_INVALID_ARGS);
         mCount = cnt;
 
-        return OT_ERROR_NONE;
+    exit:
+        return error;
     }
 
     void PingHandler(DBusRequest &aRequest)
@@ -126,7 +126,7 @@ int main()
 
     {
         TestObject s(connection);
-        s.Init();
+        VerifyOrExit(s.Init() == OTBR_ERROR_NONE, ret = EXIT_FAILURE);
 
         while (!s.IsEnded())
         {

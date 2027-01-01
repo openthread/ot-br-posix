@@ -84,7 +84,7 @@ Nftables::Nftables(INetlinkSocket &aSocket)
 
 Nftables::~Nftables(void)
 {
-    Deinit();
+    IgnoreError(Deinit());
 }
 
 otbrError Nftables::Init(void)

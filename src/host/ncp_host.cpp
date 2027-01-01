@@ -38,6 +38,7 @@
 
 #include <openthread/openthread-system.h>
 
+#include "common/logging.hpp"
 #include "host/async_task.hpp"
 #include "host/thread_helper.hpp"
 #include "lib/spinel/spinel_driver.hpp"
@@ -476,8 +477,14 @@ void NcpHost::InitNetifCallbacks(Netif &aNetif)
 {
     mNcpSpinel.Ip6SetAddressCallback(
         [&aNetif](const std::vector<Ip6AddressInfo> &aAddrInfos) { aNetif.UpdateIp6UnicastAddresses(aAddrInfos); });
-    mNcpSpinel.Ip6SetAddressMulticastCallback(
-        [&aNetif](const std::vector<Ip6Address> &aAddrs) { aNetif.UpdateIp6MulticastAddresses(aAddrs); });
+    mNcpSpinel.Ip6SetAddressMulticastCallback([&aNetif](const std::vector<Ip6Address> &aAddrs) {
+        otbrError error = aNetif.UpdateIp6MulticastAddresses(aAddrs);
+
+        if (error != OTBR_ERROR_NONE)
+        {
+            otbrLogWarning("Failed to update multicast addresses: %s", otbrErrorString(error));
+        }
+    });
     mNcpSpinel.NetifSetStateChangedCallback([&aNetif](bool aState) { aNetif.SetNetifState(aState); });
     mNcpSpinel.Ip6SetReceiveCallback(
         [&aNetif](const uint8_t *aData, uint16_t aLength) { aNetif.Ip6Receive(aData, aLength); });
@@ -487,7 +494,7 @@ void NcpHost::InitInfraIfCallbacks(InfraIf &aInfraIf)
 {
     mNcpSpinel.InfraIfSetIcmp6NdSendCallback(
         [&aInfraIf](uint32_t aInfraIfIndex, const otIp6Address &aAddr, const uint8_t *aData, uint16_t aDataLen) {
-            OTBR_UNUSED_VARIABLE(aInfraIf.SendIcmp6Nd(aInfraIfIndex, aAddr, aData, aDataLen));
+            IgnoreError(aInfraIf.SendIcmp6Nd(aInfraIfIndex, aAddr, aData, aDataLen));
         });
 }
 

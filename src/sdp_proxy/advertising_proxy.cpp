@@ -230,7 +230,12 @@ void AdvertisingProxy::PublishAllHostsAndServices(void)
     otbrLogInfo("Publish all hosts and services");
     while ((host = otSrpServerGetNextHost(GetInstance(), host)))
     {
-        PublishHostAndItsServices(host, nullptr);
+        otbrError error = PublishHostAndItsServices(host, nullptr);
+
+        if (error != OTBR_ERROR_NONE)
+        {
+            otbrLogWarning("Failed to publish SRP host and its services: %s", otbrErrorString(error));
+        }
     }
 
 exit:

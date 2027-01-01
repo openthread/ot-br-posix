@@ -43,6 +43,7 @@
 #include <stdlib.h>
 
 #include "common/logging.hpp"
+#include "common/types.hpp"
 
 /**
  *  This aligns the pointer to @p aAlignType.
@@ -194,6 +195,19 @@
  * @param[in]  aError  The error to be ignored.
  */
 static inline void IgnoreError(otError aError)
+{
+    OT_UNUSED_VARIABLE(aError);
+}
+
+/**
+ * Ignores an error explicitly.
+ *
+ * This is primarily used to indicate the intention of developer that
+ * the error can be safely ignored or there is guaranteed to be no error.
+ *
+ * @param[in]  aError  The error to be ignored.
+ */
+static inline void IgnoreError(otbrError aError)
 {
     OT_UNUSED_VARIABLE(aError);
 }
